@@ -5,175 +5,37 @@
 import {
     eventSource,
     event_types,
-    getRequestHeaders,
     saveSettingsDebounced,
+    getRequestHeaders,
 } from '../../../../script.js';
 
 import { extension_settings, getContext } from '../../../extensions.js';
-import { SECRET_KEYS, secret_state } from '../../../secrets.js';
-import { getSortedEntries, selected_world_info } from '../../../world-info.js';
+import { getSortedEntries, loadWorldInfo } from '../../../world-info.js';
 import { callGenericPopup, POPUP_TYPE } from '../../../popup.js';
 
 const MODULE_NAME = 'ST-ghostwrite';
 
-// ── Provider → oai_settings field name map ────────────
-// oai_settings stores the model name per provider in a field like openai_model, claude_model, etc.
-const PROVIDER_MODEL_FIELD = {
-    openai: 'openai_model',
-    claude: 'claude_model',
-    google: 'google_model',
-    openrouter: 'openrouter_model',
-    deepseek: 'deepseek_model',
-    cohere: 'cohere_model',
-    mistralai: 'mistralai_model',
-    groq: 'groq_model',
-    xai: 'xai_model',
-    perplexity: 'perplexity_model',
-    ai21: 'ai21_model',
-    fireworks: 'fireworks_model',
-    moonshot: 'moonshot_model',
-    siliconflow: 'siliconflow_model',
-    vertexai: 'vertexai_model',
-    azure_openai: 'azure_openai_model',
-    nanogpt: 'nanogpt_model',
-    electronhub: 'electronhub_model',
-    chutes: 'chutes_model',
-    aimlapi: 'aimlapi_model',
-    pollinations: 'pollinations_model',
-    cometapi: 'cometapi_model',
-    zai: 'zai_model',
-    custom: 'custom_model',
-    makersuite: 'google_model',
-};
-
-// ── Provider label map ────────────────────────────────
-const PROVIDERS = {
-    openai: { label: 'OpenAI', source: 'openai' },
-    claude: { label: 'Claude', source: 'claude' },
-    makersuite: { label: 'Google AI Studio', source: 'makersuite' },
-    openrouter: { label: 'OpenRouter', source: 'openrouter' },
-    deepseek: { label: 'DeepSeek', source: 'deepseek' },
-    cohere: { label: 'Cohere', source: 'cohere' },
-    mistralai: { label: 'MistralAI', source: 'mistralai' },
-    groq: { label: 'Groq', source: 'groq' },
-    xai: { label: 'xAI (Grok)', source: 'xai' },
-    perplexity: { label: 'Perplexity', source: 'perplexity' },
-    ai21: { label: 'AI21', source: 'ai21' },
-    fireworks: { label: 'Fireworks AI', source: 'fireworks' },
-    moonshot: { label: 'Moonshot', source: 'moonshot' },
-    siliconflow: { label: 'SiliconFlow', source: 'siliconflow' },
-    vertexai: { label: 'Google Vertex AI', source: 'vertexai' },
-    azure_openai: { label: 'Azure OpenAI', source: 'azure_openai' },
-    nanogpt: { label: 'NanoGPT', source: 'nanogpt' },
-    electronhub: { label: 'ElectronHub', source: 'electronhub' },
-    chutes: { label: 'Chutes', source: 'chutes' },
-    aimlapi: { label: 'AIML API', source: 'aimlapi' },
-    pollinations: { label: 'Pollinations', source: 'pollinations' },
-    cometapi: { label: 'Comet API', source: 'cometapi' },
-    zai: { label: 'ZAI', source: 'zai' },
-    custom: { label: 'Custom (OpenAI 호환)', source: 'custom' },
-};
-
-const DEFAULT_MODELS = {
-    openai: 'gpt-4o-mini',
-    claude: 'claude-sonnet-4-5',
-    makersuite: 'gemini-2.5-flash',
-    openrouter: 'OR_Website',
-    deepseek: 'deepseek-chat',
-    cohere: 'command-r-plus',
-    mistralai: 'mistral-large-latest',
-    groq: 'llama-3.3-70b-versatile',
-    xai: 'grok-3-beta',
-    perplexity: 'sonar-pro',
-    ai21: 'jamba-large',
-    fireworks: '',
-    moonshot: 'kimi-latest',
-    siliconflow: 'deepseek-ai/DeepSeek-V3',
-    vertexai: 'gemini-2.5-flash',
-    azure_openai: '',
-    nanogpt: 'gpt-4o-mini',
-    electronhub: 'gpt-4o-mini',
-    chutes: '',
-    aimlapi: 'chatgpt-4o-latest',
-    pollinations: 'openai',
-    cometapi: 'gpt-4o',
-    zai: 'glm-4.6',
-    custom: '',
-};
-
-const PROVIDER_MODELS = {
-    openai: [
-        'gpt-5.2', 'gpt-5.2-2025-12-11', 'gpt-5.2-chat-latest', 'gpt-5.1', 'gpt-5.1-2025-11-13', 'gpt-5.1-chat-latest',
-        'gpt-5', 'gpt-5-2025-08-07', 'gpt-5-chat-latest', 'gpt-5-mini', 'gpt-5-nano',
-        'gpt-4o', 'gpt-4o-2024-11-20', 'gpt-4o-2024-08-06', 'gpt-4o-2024-05-13', 'chatgpt-4o-latest',
-        'gpt-4o-mini', 'gpt-4o-mini-2024-07-18', 'gpt-4.1', 'gpt-4.1-mini', 'gpt-4.1-nano',
-        'o1', 'o1-2024-12-17', 'o1-mini', 'o1-mini-2024-09-12', 'o1-preview',
-        'o3', 'o3-mini', 'o4-mini', 'gpt-4.5-preview', 'gpt-4-turbo', 'gpt-4-turbo-2024-04-09',
-        'gpt-4', 'gpt-3.5-turbo',
-    ],
-    claude: [
-        'claude-opus-4-6', 'claude-opus-4-5', 'claude-sonnet-4-6', 'claude-sonnet-4-5', 'claude-haiku-4-5',
-        'claude-opus-4-1', 'claude-opus-4-0', 'claude-sonnet-4-0',
-        'claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest',
-        'claude-3-opus-20240229', 'claude-3-haiku-20240307',
-    ],
-    makersuite: [
-        'gemini-3.1-pro-preview', 'gemini-3-pro-preview', 'gemini-3-pro-image-preview', 'gemini-3-flash-preview',
-        'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash-image',
-        'gemini-2.0-pro-exp-02-05', 'gemini-2.0-pro-exp', 'gemini-exp-1206',
-        'gemini-2.0-flash-001', 'gemini-2.0-flash', 'gemini-2.0-flash-exp',
-        'gemini-2.0-flash-thinking-exp-01-21', 'gemini-2.0-flash-thinking-exp',
-        'gemini-2.0-flash-lite-001', 'gemini-2.0-flash-lite',
-        'gemma-3n-e4b-it', 'gemma-3n-e2b-it', 'gemma-3-27b-it', 'gemma-3-12b-it',
-    ],
-    openrouter: ['OR_Website'],
-    deepseek: ['deepseek-chat', 'deepseek-coder', 'deepseek-reasoner'],
-    cohere: ['command-a-vision-07-2025', 'command-a-03-2025', 'command-r-plus', 'command-r', 'command', 'command-light', 'c4ai-aya-vision-32b', 'c4ai-aya-expanse-32b', 'c4ai-aya-23'],
-    mistralai: ['mistral-large-latest', 'mistral-medium-latest', 'mistral-small-latest', 'open-mistral-nemo', 'codestral-latest', 'pixtral-large-latest', 'ministral-8b-latest', 'open-mixtral-8x22b'],
-    groq: ['qwen/qwen3-32b', 'deepseek-r1-distill-llama-70b', 'deepseek-r1-distill-qwen-32b', 'gemma2-9b-it', 'llama-3.3-70b-versatile', 'llama-3.1-8b-instant', 'llama-3.1-70b-versatile', 'llama-3.2-11b-vision-preview', 'mistral-saba-24b', 'mixtral-8x7b-32768', 'qwen-qwq-32b', 'qwen-2.5-32b'],
-    xai: ['grok-4', 'grok-3', 'grok-3-mini', 'grok-code', 'grok-2', 'grok-2-mini', 'grok-2-vision', 'grok-beta'],
-    perplexity: ['sonar-pro', 'sonar', 'sonar-deep-research', 'sonar-reasoning-pro', 'sonar-reasoning', 'r1-1776'],
-    ai21: ['jamba-mini', 'jamba-large', 'jamba-1.5-mini', 'jamba-1.5-large'],
-    fireworks: [],
-    moonshot: ['kimi-k2-0711-preview', 'moonshot-v1-8k', 'moonshot-v1-32k', 'moonshot-v1-128k', 'kimi-latest', 'kimi-k2.5'],
-    siliconflow: ['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen3-235B-A22B-Instruct-2507', 'meta-llama/Llama-3.3-70B-Instruct', 'moonshotai/Kimi-K2-Instruct', 'zai-org/GLM-4.6', 'THUDM/glm-4-9b-chat'],
-    vertexai: [
-        'gemini-3.1-pro-preview', 'gemini-3-pro-preview', 'gemini-3-pro-image-preview', 'gemini-3-flash-preview',
-        'gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-flash-image',
-        'gemini-2.0-pro-exp-02-05', 'gemini-2.0-pro-exp', 'gemini-exp-1206',
-        'gemini-2.0-flash-001', 'gemini-2.0-flash', 'gemini-2.0-flash-exp',
-        'gemini-2.0-flash-thinking-exp-01-21', 'gemini-2.0-flash-thinking-exp',
-        'gemini-2.0-flash-lite-001', 'gemini-2.0-flash-lite',
-        'gemma-3n-e4b-it', 'gemma-3n-e2b-it', 'gemma-3-27b-it', 'gemma-3-12b-it',
-    ],
-    azure_openai: [],
-    nanogpt: [],
-    electronhub: [],
-    chutes: [],
-    aimlapi: [],
-    pollinations: [],
-    cometapi: [],
-    zai: ['glm-5', 'glm-4.7', 'glm-4.6', 'glm-4.5', 'glm-4.5-air', 'glm-4-32b-0414-128k'],
-    custom: [],
-};
-
 // ── Default instruction template ──────────────────────
 const DEFAULT_INSTRUCTION_TEMPLATE = `You are {{user}}. Next story development: [대필]`;
+const MAX_HISTORY_LIMIT = 50;
 
 // ── Default Settings ──────────────────────────────────
 const defaultSettings = {
     enabled: true,
-    // Generation mode: true = main API (no model swap), false = custom model via model swap
+    // Generation mode: true = 메인 API 모델(현재 연결), false = 실리태번 연결 프로필 사용
     useMainApi: true,
-    // Custom model settings (used when useMainApi is false)
-    provider: 'openai',
-    model: 'gpt-4o-mini',
+    // 연결 프로필 ID (useMainApi가 false일 때 사용)
+    connectionProfile: '',
+    // 대필 완료 시 알림음 재생 여부 (ST-Customizer 연동)
+    playNotificationSound: true,
+    // 메시지를 보내면 대필 칸 자동으로 닫기
+    closeOnSend: false,
     // Instruction template
     instructionTemplate: DEFAULT_INSTRUCTION_TEMPLATE,
     // Template presets { name: templateString }
     templatePresets: { 'Default': DEFAULT_INSTRUCTION_TEMPLATE },
-    // Persist custom model name
-    customModelName: '',
+    // 지금 선택된 프리셋 이름 ('' = 사용자 지정)
+    activeTemplatePreset: 'Default',
     // History
     inputHistory: [],
     maxHistory: 30,
@@ -182,8 +44,16 @@ const defaultSettings = {
     // World Info exclusion: entire books or specific entries
     excludedWIBooks: [],       // ['bookName1', 'bookName2']
     excludedWIEntries: [],     // [{ world: 'bookName', uid: 0 }, ...]
+    // 대필 입력 내용도 월드인포 키워드 스캔에 포함
+    scanInputForWI: true,
+    // 대필할 때만 넣는 어시스턴트 프리필 (Chat Completion 전용)
+    prefillEnabled: false,
+    prefillPrompt: '',
+    prefillDepth: 0,   // 0: 프롬프트 맨 끝, N: 끝에서 N번째 위치
     // Persist active draft input
     draftInput: '',
+    // 설정 패널에서 펼쳐 둔 섹션
+    openSections: { model: true, template: true },
 };
 
 // ── State ─────────────────────────────────────────────
@@ -191,11 +61,17 @@ let panelVisible = false;
 let isGenerating = false;
 
 // ── Settings Management ───────────────────────────────
+/** 기본값 채우기를 마친 설정 객체 (같은 객체면 다시 검사하지 않음) */
+let settingsChecked = null;
+
 function getSettings() {
     if (!extension_settings[MODULE_NAME]) {
         extension_settings[MODULE_NAME] = JSON.parse(JSON.stringify(defaultSettings));
     }
     const s = extension_settings[MODULE_NAME];
+    if (s === settingsChecked) return s;
+    settingsChecked = s;
+    wiExclusionIndex = null;
     for (const key of Object.keys(defaultSettings)) {
         if (s[key] === undefined || s[key] === null) {
             // Deep clone arrays/objects so they aren't shared with defaults
@@ -217,6 +93,10 @@ function escapeHtml(str) {
     return div.innerHTML;
 }
 
+function escapeAttr(str) {
+    return escapeHtml(String(str ?? '')).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
 function normalizeId(value) {
     return String(value || '')
         .toLowerCase()
@@ -225,61 +105,174 @@ function normalizeId(value) {
         .replace(/[\s._-]+/g, '');
 }
 
-function getExcludedPromptKeys(settings, ctx) {
-    const selected = settings.excludedExtensions || [];
-    const prompts = ctx?.extensionPrompts || {};
-    const keys = Object.keys(prompts);
-    const normalizedKeyMap = new Map(keys.map(k => [normalizeId(k), k]));
-    const result = new Set();
+// ══════════════════════════════════════════════════════
+//  EXTENSION PROMPT EXCLUSION
+// ══════════════════════════════════════════════════════
 
-    for (const raw of selected) {
-        const name = String(raw || '');
-        if (!name) continue;
+const GW_PROMPT_KEY = 'ST-ghostwrite_instructions';
+const SCRIPT_INJECT_PREFIX = 'script_inject_';
 
-        if (keys.includes(name)) {
-            result.add(name);
-            continue;
-        }
+// SillyTavern 기본 기능이 넣는 프롬프트 (항상 목록에 표시)
+const BUILTIN_PROMPTS = [
+    { id: '1_memory', label: '요약 (Summarize)', aliases: ['memory'] },
+    { id: '2_floating_prompt', label: '작가 노트 (Author\'s Note)', aliases: ['note'] },
+    { id: 'DEPTH_PROMPT', label: '캐릭터 노트 (Character\'s Note)' },
+    { id: '3_vectors', label: '벡터 저장소 · 채팅', aliases: ['vectors'] },
+    { id: '4_vectors_data_bank', label: '벡터 저장소 · 데이터 뱅크' },
+];
 
-        const normalized = normalizeId(name);
-        const direct = normalizedKeyMap.get(normalized);
-        if (direct) {
-            result.add(direct);
-            continue;
-        }
+// 감지됐을 때만 목록에 표시하는 기본 기능 프롬프트
+const OPTIONAL_BUILTINS = {
+    PERSONA_DESCRIPTION: '페르소나 설명',
+};
 
-        for (const key of keys) {
-            const nk = normalizeId(key);
-            if (!nk) continue;
-            if (nk.includes(normalized) || normalized.includes(nk)) {
-                result.add(key);
-            }
-        }
-    }
-
-    return Array.from(result);
+// 월드인포 자체 / 내부용 키 — 확장 목록에는 숨김 (월드인포는 아래 월드인포 섹션에서 관리)
+function isHiddenPromptKey(key) {
+    return key === GW_PROMPT_KEY
+        || key === `${SCRIPT_INJECT_PREFIX}ghostwrite_instructions`
+        || key === '__STORY_STRING__'
+        || key === 'QUIET_PROMPT'
+        || key.startsWith('customDepthWI')
+        || key.startsWith('customWIOutlet_');
 }
 
-function getExclusionCandidateNames() {
-    const settingsDriven = Object.keys(extension_settings)
-        .filter(name => {
-            if (name === MODULE_NAME) return false;
-            const conf = extension_settings[name];
-            if (!conf || typeof conf !== 'object') return false;
-            if (conf.promptInjection) return true;
-            if (conf.injection) return true;
-            if (conf.insertType !== undefined) return true;
-            if (typeof conf.prompt === 'string' && conf.prompt.length > 0) return true;
-            if (typeof conf.systemPrompt === 'string') return true;
-            if (typeof conf.injectionPrompt === 'string') return true;
-            return false;
+/** 저장된 제외 ID가 런타임 프롬프트 키에 해당하는지 (정확히 일치만 허용) */
+function promptIdMatchesKey(id, key) {
+    if (id === key) return true;
+    if (id === 'DEPTH_PROMPT') return /^DEPTH_PROMPT_\d+$/.test(key);
+    return false;
+}
+
+function classifyPromptId(id) {
+    const builtin = BUILTIN_PROMPTS.find(b => b.id === id);
+    if (builtin) return { kind: 'builtin', label: builtin.label };
+    if (OPTIONAL_BUILTINS[id]) return { kind: 'builtin', label: OPTIONAL_BUILTINS[id] };
+    if (id.startsWith(SCRIPT_INJECT_PREFIX)) return { kind: 'inject', label: id.slice(SCRIPT_INJECT_PREFIX.length) };
+    return { kind: 'extension', label: extensionDisplayNames.get(normalizeId(id)) || id };
+}
+
+// 확장 폴더명 → manifest display_name (정규화된 키)
+const extensionDisplayNames = new Map();
+let extensionFolderList = null;
+
+async function resolveExtensionDisplayNames(ids) {
+    try {
+        if (!extensionFolderList) {
+            const res = await fetch('/api/extensions/discover', { headers: getRequestHeaders() });
+            extensionFolderList = res.ok ? await res.json() : [];
+        }
+        const wanted = new Set(ids.map(normalizeId).filter(n => n && !extensionDisplayNames.has(n)));
+        const jobs = [];
+        for (const ext of extensionFolderList) {
+            const folder = String(ext?.name || '');
+            const norm = normalizeId(folder);
+            if (!wanted.has(norm)) continue;
+            wanted.delete(norm);
+            jobs.push(fetch(`/scripts/extensions/${folder.split('/').map(encodeURIComponent).join('/')}/manifest.json`)
+                .then(r => (r.ok ? r.json() : null))
+                .then(m => { extensionDisplayNames.set(norm, m?.display_name ? String(m.display_name) : ''); })
+                .catch(() => { extensionDisplayNames.set(norm, ''); }));
+        }
+        await Promise.all(jobs);
+        // 폴더를 못 찾은 ID 도 기록해 두어 새로고침할 때마다 다시 찾지 않는다
+        for (const n of wanted) extensionDisplayNames.set(n, '');
+    } catch (e) {
+        console.debug('[ST-ghostwrite] Could not resolve extension names', e);
+    }
+}
+
+/**
+ * 제외 목록 후보 수집.
+ * @returns {{id:string,label:string,kind:'builtin'|'extension'|'inject',detected:boolean}[]}
+ */
+function collectPromptCandidates() {
+    const s = getSettings();
+    const prompts = getContext().extensionPrompts || {};
+    const runtimeKeys = Object.keys(prompts);
+    const items = new Map();
+    const add = (id, detected) => {
+        if (!id || isHiddenPromptKey(id)) return;
+        const prev = items.get(id);
+        if (prev) {
+            prev.detected = prev.detected || detected;
+            return;
+        }
+        items.set(id, { id, ...classifyPromptId(id), detected });
+    };
+
+    for (const b of BUILTIN_PROMPTS) {
+        add(b.id, runtimeKeys.some(k => promptIdMatchesKey(b.id, k) && prompts[k]?.value));
+    }
+    for (const key of runtimeKeys) {
+        if (BUILTIN_PROMPTS.some(b => promptIdMatchesKey(b.id, key))) continue;
+        add(key, true);
+    }
+    // 이벤트로 직접 프롬프트를 끼워넣는 확장 (AutoPic 등: promptInjection 설정 보유)
+    for (const [name, conf] of Object.entries(extension_settings)) {
+        if (name === MODULE_NAME) continue;
+        if (conf && typeof conf === 'object' && conf.promptInjection && typeof conf.promptInjection === 'object') {
+            add(name, true);
+        }
+    }
+    for (const id of s.excludedExtensions || []) add(String(id), false);
+
+    return Array.from(items.values());
+}
+
+/** 현재 런타임 프롬프트 중 제외 대상 키 목록 (+ 아직 없지만 생성 중 만들어질 수 있는 키) */
+function getExcludedPromptKeys(settings, ctx) {
+    const selected = (settings.excludedExtensions || []).map(String).filter(Boolean);
+    const keys = new Set();
+    for (const key of Object.keys(ctx?.extensionPrompts || {})) {
+        if (selected.some(id => promptIdMatchesKey(id, key))) keys.add(key);
+    }
+    for (const id of selected) keys.add(id);
+    return Array.from(keys);
+}
+
+/**
+ * 생성하는 동안 지정한 확장 프롬프트를 숨긴다.
+ * 작가 노트처럼 생성 도중에 다시 쓰여지는 프롬프트도 확실히 가리기 위해
+ * extensionPrompts의 해당 키를 열거되지 않는 accessor로 바꿔 둔다.
+ * (생성 도중 새로 써지는 값은 보관했다가 복원 시 그대로 돌려놓음)
+ * @returns {() => void} 복원 함수
+ */
+function hideExtensionPrompts(keys) {
+    const prompts = getContext().extensionPrompts;
+    if (!prompts) return () => { };
+    const restorers = [];
+
+    for (const key of keys) {
+        const existing = Object.getOwnPropertyDescriptor(prompts, key);
+        if (existing && existing.get) continue; // 이미 숨김 처리됨
+        const holder = { value: prompts[key] };
+        Object.defineProperty(prompts, key, {
+            configurable: true,
+            enumerable: false,
+            get() { return holder.value ? { ...holder.value, value: '' } : holder.value; },
+            set(v) { holder.value = v; },
         });
+        restorers.push(() => {
+            const desc = Object.getOwnPropertyDescriptor(prompts, key);
+            if (!desc || !desc.get) return;
+            delete prompts[key];
+            if (holder.value !== undefined) prompts[key] = holder.value;
+        });
+    }
 
-    const ctx = getContext();
-    const runtimeDriven = Object.keys(ctx.extensionPrompts || {})
-        .filter(name => name && name !== MODULE_NAME);
+    return () => {
+        for (const restore of restorers) {
+            try { restore(); } catch (e) { console.warn('[ST-ghostwrite] Prompt restore failed', e); }
+        }
+    };
+}
 
-    return Array.from(new Set([...settingsDriven, ...runtimeDriven])).sort();
+// ══════════════════════════════════════════════════════
+//  WORLD INFO EXCLUSION
+// ══════════════════════════════════════════════════════
+
+function normalizeWIEntryKey(world, uid) {
+    return `${String(world || '')}::${String(uid)}`;
 }
 
 function normalizeExcludedWIEntries(entries) {
@@ -299,110 +292,89 @@ function normalizeExcludedWIEntries(entries) {
     return result;
 }
 
-function runOptimization() {
+/**
+ * 제외 목록 조회용 색인. 항목마다 배열을 훑지 않도록 Set 으로 만들어 두고,
+ * 제외 목록이 바뀔 때(invalidateWIExclusionIndex) 다시 만든다.
+ * @type {{books: Set<string>, entries: Set<string>, perBook: Map<string, number>} | null}
+ */
+let wiExclusionIndex = null;
+
+function invalidateWIExclusionIndex() {
+    wiExclusionIndex = null;
+}
+
+function getWIExclusionIndex() {
+    if (wiExclusionIndex) return wiExclusionIndex;
     const s = getSettings();
-    const candidates = getExclusionCandidateNames();
-    const normalizedCandidateMap = new Map(candidates.map(name => [normalizeId(name), name]));
-
-    let extRemoved = 0;
-    let extRemapped = 0;
-    let wiBookRemoved = 0;
-
-    const optimizedExcludedExt = [];
-    const seenExt = new Set();
-
-    for (const raw of Array.isArray(s.excludedExtensions) ? s.excludedExtensions : []) {
-        const src = String(raw || '').trim();
-        if (!src) continue;
-
-        let canonical = null;
-
-        if (candidates.includes(src)) {
-            canonical = src;
-        } else {
-            const normalized = normalizeId(src);
-            canonical = normalizedCandidateMap.get(normalized) || null;
-            if (!canonical) {
-                canonical = candidates.find(name => {
-                    const nk = normalizeId(name);
-                    return nk.includes(normalized) || normalized.includes(nk);
-                }) || null;
-            }
-            if (canonical) extRemapped++;
-        }
-
-        if (!canonical) {
-            extRemoved++;
-            continue;
-        }
-
-        if (!seenExt.has(canonical)) {
-            seenExt.add(canonical);
-            optimizedExcludedExt.push(canonical);
-        }
+    const books = new Set((s.excludedWIBooks || []).map(String));
+    const entries = new Set();
+    const perBook = new Map();
+    for (const e of s.excludedWIEntries || []) {
+        const key = normalizeWIEntryKey(e?.world, Number(e?.uid));
+        if (entries.has(key)) continue;
+        entries.add(key);
+        perBook.set(String(e.world), (perBook.get(String(e.world)) || 0) + 1);
     }
+    wiExclusionIndex = { books, entries, perBook };
+    return wiExclusionIndex;
+}
 
-    const optimizedWIBooks = [];
-    const seenBooks = new Set();
-    for (const raw of Array.isArray(s.excludedWIBooks) ? s.excludedWIBooks : []) {
-        const name = String(raw || '').trim();
-        if (!name) {
-            wiBookRemoved++;
-            continue;
-        }
-        if (seenBooks.has(name)) continue;
-        seenBooks.add(name);
-        optimizedWIBooks.push(name);
-    }
+function isWIBookExcluded(book) {
+    return getWIExclusionIndex().books.has(String(book));
+}
 
-    const optimizedWIEntries = normalizeExcludedWIEntries(s.excludedWIEntries);
-    const wiEntryRemoved = (Array.isArray(s.excludedWIEntries) ? s.excludedWIEntries.length : 0) - optimizedWIEntries.length;
+function isWIEntryExcluded(book, uid) {
+    return getWIExclusionIndex().entries.has(normalizeWIEntryKey(book, Number(uid)));
+}
 
-    s.excludedExtensions = optimizedExcludedExt;
-    s.excludedWIBooks = optimizedWIBooks;
-    s.excludedWIEntries = optimizedWIEntries;
-    s.recoveryVersion = 2;
-
+function setWIBookExcluded(book, excluded) {
+    const s = getSettings();
+    s.excludedWIBooks = (s.excludedWIBooks || []).filter(b => b !== book);
+    if (excluded) s.excludedWIBooks.push(book);
+    invalidateWIExclusionIndex();
     saveSettings();
-    populateExcludedExtensionsList();
-
-    const message = `최적화 완료: 확장 remap ${extRemapped}개, 확장 삭제 ${extRemoved}개, WI 책 정리 ${wiBookRemoved}개, WI 항목 정리 ${Math.max(wiEntryRemoved, 0)}개`;
-    toastr.success(message);
-    console.info('[ST-ghostwrite] Optimization summary', {
-        extRemapped,
-        extRemoved,
-        wiBookRemoved,
-        wiEntryRemoved: Math.max(wiEntryRemoved, 0),
-        totalExtCandidates: candidates.length,
-    });
-
 }
 
-function runDiagnostics() {
+function setWIEntryExcluded(book, uid, excluded) {
     const s = getSettings();
-    const ctx = getContext();
-    const candidates = getExclusionCandidateNames();
-    const matchedPromptKeys = getExcludedPromptKeys(s, ctx);
-
-    const selectedExt = Array.isArray(s.excludedExtensions) ? s.excludedExtensions.length : 0;
-    const selectedBooks = Array.isArray(s.excludedWIBooks) ? s.excludedWIBooks.length : 0;
-    const selectedEntries = Array.isArray(s.excludedWIEntries) ? s.excludedWIEntries.length : 0;
-
-    toastr.info(`진단: 제외 확장 ${selectedExt}개, 매칭 프롬프트 ${matchedPromptKeys.length}개, 제외 WI 책 ${selectedBooks}개, 제외 WI 항목 ${selectedEntries}개`);
-
-    console.info('[ST-ghostwrite] Diagnostics', {
-        excludedExtensions: s.excludedExtensions || [],
-        exclusionCandidates: candidates,
-        matchedPromptKeys,
-        excludedWIBooks: s.excludedWIBooks || [],
-        excludedWIEntries: s.excludedWIEntries || [],
-        selectedWorldInfoBooks: selected_world_info,
-        runtimePromptKeyCount: Object.keys(ctx.extensionPrompts || {}).length,
-    });
+    uid = Number(uid);
+    s.excludedWIEntries = (s.excludedWIEntries || []).filter(e => !(e.world === book && Number(e.uid) === uid));
+    if (excluded) s.excludedWIEntries.push({ world: book, uid });
+    invalidateWIExclusionIndex();
+    saveSettings();
 }
 
-function normalizeWIEntryKey(world, uid) {
-    return `${String(world || '')}::${String(uid)}`;
+/** 구버전 설정 자동 정리 (한 번만 실행) */
+function migrateSettings() {
+    const s = getSettings();
+    const version = s.exclusionVersion || 0;
+    if (version >= 4) return;
+    if (version < 3) migrateExclusions(s);
+
+    // v4: 프리셋 선택 상태를 명시적으로 저장
+    if (!s.templatePresets || typeof s.templatePresets !== 'object' || !Object.keys(s.templatePresets).length) {
+        s.templatePresets = { 'Default': DEFAULT_INSTRUCTION_TEMPLATE };
+    }
+    s.activeTemplatePreset = Object.keys(s.templatePresets).find(k => s.templatePresets[k] === s.instructionTemplate) || '';
+    s.maxHistory = Math.min(Math.max(parseInt(s.maxHistory, 10) || defaultSettings.maxHistory, 1), MAX_HISTORY_LIMIT);
+
+    s.exclusionVersion = 4;
+    saveSettings();
+}
+
+function migrateExclusions(s) {
+    const aliasMap = new Map();
+    for (const b of BUILTIN_PROMPTS) for (const a of b.aliases || []) aliasMap.set(a, b.id);
+
+    const ext = [];
+    for (const raw of Array.isArray(s.excludedExtensions) ? s.excludedExtensions : []) {
+        const id = aliasMap.get(String(raw || '').trim()) || String(raw || '').trim();
+        if (id && !ext.includes(id)) ext.push(id);
+    }
+    s.excludedExtensions = ext;
+    s.excludedWIBooks = Array.from(new Set((s.excludedWIBooks || []).map(b => String(b || '').trim()).filter(Boolean)));
+    s.excludedWIEntries = normalizeExcludedWIEntries(s.excludedWIEntries);
+    invalidateWIExclusionIndex();
 }
 
 function shouldExcludeWIEntry(entry, excludedBooks, excludedEntryKeys) {
@@ -437,43 +409,89 @@ function createWILoadFilterHandler(settings, stateRef = { active: true }) {
 }
 
 // ══════════════════════════════════════════════════════
-//  MODEL SWAP HELPER
+//  CONNECTION PROFILE SWAP HELPER
 // ══════════════════════════════════════════════════════
 
 /**
- * Temporarily swap oai_settings to a different provider/model,
- * run main pipeline (inject + impersonate), then restore.
- * This way the full context (world info, presets, etc.) is used,
- * but with a different model.
+ * Temporarily switch connection to the selected Connection Profile,
+ * run main impersonate pipeline, then restore the previous connection.
+ * @param {string} targetProfileId - Connection profile ID to switch to
+ * @returns {Promise<Function>} - Async function to restore the previous state
  */
-function swapModel(settings) {
+async function swapConnectionProfile(targetProfileId) {
     const ctx = getContext();
-    const oaiSettings = ctx.chatCompletionSettings;
+    const profiles = getConnectionProfiles();
+    const targetProfile = profiles.find(p => p.id === targetProfileId);
 
-    // Keep a full snapshot to guarantee exact restoration after ghostwrite.
-    // Partial-field restore can miss edge cases and leave the model changed.
-    const originalSnapshot = JSON.parse(JSON.stringify(oaiSettings));
+    if (!targetProfile) {
+        throw new Error(`연결 프로필을 찾을 수 없습니다 (ID: ${targetProfileId})`);
+    }
 
-    const provider = settings.provider;
-    const model = settings.model || DEFAULT_MODELS[provider] || '';
-    const source = PROVIDERS[provider]?.source || provider;
-    const modelField = PROVIDER_MODEL_FIELD[source] || PROVIDER_MODEL_FIELD[provider];
+    const originalProfileId = extension_settings?.connectionManager?.selectedProfile || null;
+    const originalProfile = profiles.find(p => p.id === originalProfileId) || null;
 
-    // Swap
-    oaiSettings.chat_completion_source = source;
-    if (modelField) {
-        oaiSettings[modelField] = model;
+    // If the target profile is already active, no need to swap or restore
+    if (originalProfileId === targetProfileId) {
+        return async () => { };
+    }
+
+    // If no profile was originally selected (custom settings), snapshot current settings
+    let fallbackSnapshot = null;
+    if (!originalProfile) {
+        try {
+            fallbackSnapshot = {
+                chatCompletionSettings: JSON.parse(JSON.stringify(ctx.chatCompletionSettings || {})),
+            };
+        } catch (e) {
+            console.warn('[ST-ghostwrite] Failed to snapshot fallback settings:', e);
+        }
+    }
+
+    console.info(`[ST-ghostwrite] Switching connection profile to: "${targetProfile.name}"`);
+
+    // Switch profile using SillyTavern's /profile slash command
+    try {
+        await ctx.executeSlashCommandsWithOptions(`/profile await=true "${targetProfile.name.replace(/"/g, '\\"')}"`, {
+            handleParserErrors: true,
+            handleExecutionErrors: false,
+        });
+    } catch (err) {
+        console.error('[ST-ghostwrite] Failed to switch profile:', err);
+        throw new Error(`연결 프로필("${targetProfile.name}") 전환 실패: ${err.message || err}`);
     }
 
     // Return restore function
-    return function restore() {
-        // Remove keys added during temporary swap, then restore snapshot.
-        for (const key of Object.keys(oaiSettings)) {
-            if (!Object.prototype.hasOwnProperty.call(originalSnapshot, key)) {
-                delete oaiSettings[key];
+    return async function restore() {
+        console.info('[ST-ghostwrite] Restoring previous connection state...');
+        try {
+            if (originalProfile) {
+                // Restore original profile
+                await ctx.executeSlashCommandsWithOptions(`/profile await=true "${originalProfile.name.replace(/"/g, '\\"')}"`, {
+                    handleParserErrors: true,
+                    handleExecutionErrors: false,
+                });
+            } else {
+                // Restore <None> profile selection and cached settings
+                try {
+                    await ctx.executeSlashCommandsWithOptions(`/profile await=true "<None>"`, {
+                        handleParserErrors: true,
+                        handleExecutionErrors: false,
+                    });
+                } catch (_) { }
+
+                if (fallbackSnapshot?.chatCompletionSettings && ctx.chatCompletionSettings) {
+                    for (const key of Object.keys(ctx.chatCompletionSettings)) {
+                        if (!Object.prototype.hasOwnProperty.call(fallbackSnapshot.chatCompletionSettings, key)) {
+                            delete ctx.chatCompletionSettings[key];
+                        }
+                    }
+                    Object.assign(ctx.chatCompletionSettings, fallbackSnapshot.chatCompletionSettings);
+                }
             }
+            saveSettingsDebounced();
+        } catch (err) {
+            console.warn('[ST-ghostwrite] Connection restore failed:', err);
         }
-        Object.assign(oaiSettings, originalSnapshot);
     };
 }
 
@@ -481,60 +499,147 @@ function swapModel(settings) {
 //  GHOSTWRITE GENERATION
 // ══════════════════════════════════════════════════════
 
+/** 중지 버튼을 눌렀는지 (복원이 끝날 때까지 isGenerating 은 유지) */
+let cancelRequested = false;
+
 function buildInstructionPrompt(userInput) {
-    const settings = getSettings();
-    const template = settings.instructionTemplate || DEFAULT_INSTRUCTION_TEMPLATE;
-    // Replace [대필] macro with user input
-    return template.replace(/\[대필\]/g, userInput);
+    const template = getSettings().instructionTemplate || DEFAULT_INSTRUCTION_TEMPLATE;
+    // [대필] 매크로가 없으면 지시문 끝에 붙인다
+    if (!template.includes('[대필]')) return `${template.trimEnd()}\n${userInput}`;
+    // 함수로 치환해야 입력에 들어 있는 $&, $1 같은 문자열이 특수 패턴으로 해석되지 않는다
+    return template.replace(/\[대필\]/g, () => userInput);
 }
 
 async function runImpersonate(userInput) {
     const ctx = getContext();
+    const settings = getSettings();
     const instruction = buildInstructionPrompt(userInput);
 
-    // Use slash commands to inject and impersonate, same as the original QR
-    const commands = `/inject ephemeral=true id=ghostwrite_instructions position=chat depth=0 ${instruction} |
-/impersonate await=true`;
+    // 지시문을 quiet prompt 로 넘긴다 (/impersonate <지시문> 과 동일한 경로).
+    // 채팅 깊이 0 이 아니라 프롬프트 맨 끝(프리셋의 Chat History 아래 항목과 사칭 프롬프트 뒤)에 들어간다.
+    // 슬래시 명령 문자열에 넣지 않으므로 입력에 '|' 등이 있어도 깨지지 않는다.
+
+    // quiet prompt 는 항상 월드인포 스캔 대상이므로, 스캔 옵션이 꺼져 있으면 스캔에서만 가린다.
+    const restoreScan = settings.scanInputForWI ? null : hideExtensionPrompts(['QUIET_PROMPT']);
 
     try {
-        const result = await ctx.executeSlashCommandsWithOptions(commands, {
-            handleParserErrors: true,
-            handleExecutionErrors: false,
-        });
-
-        // The result of /impersonate goes to #send_textarea
+        // Prevent generate recursion (/impersonate 와 동일)
         const textarea = document.querySelector('#send_textarea');
         if (textarea) {
-            return textarea.value || '';
+            textarea.value = '';
+            textarea.dispatchEvent(new Event('input', { bubbles: true }));
         }
-        return result?.pipe || '';
-    } catch (err) {
-        console.error('[ST-ghostwrite] Slash command error:', err);
-        throw err;
+
+        await ctx.generate('impersonate', { quiet_prompt: instruction, quietToLoud: true });
+
+        // The result of impersonate goes to #send_textarea
+        return textarea ? (textarea.value || '') : '';
+    } finally {
+        if (restoreScan) restoreScan();
     }
 }
 
+/**
+ * 대필 완료 시 알림음 재생
+ * ST-Customizer 확장이 설치/커스텀되어 있으면 ST-Customizer의 커스텀 알림음을 사용하고,
+ * 없으면 SillyTavern 기본 알림음을 재생합니다.
+ */
+function playGhostwriteNotification() {
+    if (!getSettings().playNotificationSound) return;
+
+    try {
+        // 실리태번은 사칭(impersonate) 생성이 끝나면 '메시지 소리' 설정에 따라 직접 알림음을 울린다.
+        // 그 경우 여기서 또 울리면 두 번 나므로 건너뛴다.
+        const pu = getContext().powerUserSettings;
+        if (pu?.play_message_sound && !(pu.play_sound_unfocused && document.hasFocus())) return;
+
+        // 1. ST-Customizer가 존재하는 경우: 커스텀 사운드 및 볼륨 설정이 적용된 테스트 이벤트 트리거
+        if (extension_settings?.['ST-Customizer']?.notification) {
+            window.dispatchEvent(new CustomEvent('stc-notification-test'));
+            return;
+        }
+
+        // 2. ST-Customizer가 없는 경우: SillyTavern 기본 알림음 재생
+        const stAudio = document.getElementById('audio_message_sound');
+        if (stAudio) {
+            stAudio.currentTime = 0;
+            stAudio.play().catch(e => console.warn('[ST-ghostwrite] Audio playback error:', e));
+        }
+    } catch (e) {
+        console.warn('[ST-ghostwrite] Failed to play notification sound:', e);
+    }
+}
+
+function getConnectionProfiles() {
+    const profiles = extension_settings?.connectionManager?.profiles;
+    return Array.isArray(profiles) ? profiles : [];
+}
+
+/**
+ * 대필 생성에만 프리필(assistant 메시지)을 끼워 넣는 핸들러.
+ * 대필하는 동안만 등록되므로 일반 메시지에는 들어가지 않는다.
+ */
+function createPrefillHandler(settings, stateRef) {
+    const text = String(settings.prefillPrompt || '');
+    const depth = Math.max(0, parseInt(settings.prefillDepth, 10) || 0);
+
+    return function onPromptReady(eventData) {
+        if (!stateRef.active || !eventData || eventData.dryRun) return;
+        const messages = eventData.chat || eventData.messages;
+        if (!Array.isArray(messages)) return;
+
+        let content = text;
+        try {
+            const substitute = getContext().substituteParams;
+            if (typeof substitute === 'function') content = substitute(content);
+        } catch (_) { /* 매크로 치환 실패 시 원문 사용 */ }
+        if (!content.trim()) return;
+
+        const message = { role: 'assistant', content };
+        if (depth === 0) messages.push(message);
+        else messages.splice(Math.max(messages.length - depth, 0), 0, message);
+    };
+}
+
 async function doGhostwrite() {
+    if (isGenerating) return;
+
     const settings = getSettings();
     const input = document.querySelector('#gw-input');
     if (!input) return;
 
+    // ── 시작 전 검사: 아무것도 건드리기 전에 끝낸다 ──
     const userInput = input.value.trim();
     if (!userInput) {
         toastr.warning('대필할 내용을 입력하세요.');
         return;
     }
+    if (document.body.dataset.generating) {
+        toastr.warning('다른 응답을 생성하는 중입니다. 끝난 뒤 다시 시도하세요.');
+        return;
+    }
+    if (!settings.useMainApi) {
+        if (!settings.connectionProfile) {
+            toastr.warning('선택된 연결 프로필이 없습니다. 설정에서 연결 프로필을 선택하거나 메인 API로 바꿔주세요.');
+            return;
+        }
+        if (!getConnectionProfiles().some(p => p.id === settings.connectionProfile)) {
+            toastr.warning('선택한 연결 프로필을 찾을 수 없습니다. 설정에서 다시 선택해주세요.');
+            return;
+        }
+    }
 
-    // Save to history
     addToHistory(userInput);
 
     isGenerating = true;
+    cancelRequested = false;
     updateGenerateButton();
 
-    let restoreModel = null;
+    let restoreConnection = null;
     let wiLoadFilterHandler = null;
     let wiFilterState = null;
-    const savedPromptValues = new Map(); // key → original value string
+    let prefillHandler = null;
+    let restorePrompts = null;
     const savedInjectionFlags = new Map(); // extensionName → original enabled value
 
     try {
@@ -545,15 +650,16 @@ async function doGhostwrite() {
         wiLoadFilterHandler = createWILoadFilterHandler(settings, wiFilterState);
         eventSource.on(event_types.WORLDINFO_ENTRIES_LOADED, wiLoadFilterHandler);
 
-        // ── Layer 1: Blank extensionPrompts cache values ──
-        // Handles extensions that use setExtensionPrompt() to inject via the
-        // generation pipeline. Only the prompt text is hidden; restored in finally.
-        for (const key of getExcludedPromptKeys(settings, ctx)) {
-            const prompt = ctx.extensionPrompts?.[key];
-            if (!prompt || !prompt.value) continue;
-            savedPromptValues.set(key, prompt.value);
-            prompt.value = '';
+        // ── Prefill: 대필 요청에만 assistant 메시지 추가 ──
+        if (settings.prefillEnabled && String(settings.prefillPrompt || '').trim()) {
+            prefillHandler = createPrefillHandler(settings, wiFilterState);
+            eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, prefillHandler);
         }
+
+        // ── Layer 1: Hide extensionPrompts entries for the duration of generation ──
+        // Handles setExtensionPrompt()-based injections, including ones that are
+        // rewritten mid-generation (e.g. Author's Note). Restored in finally.
+        restorePrompts = hideExtensionPrompts(getExcludedPromptKeys(settings, ctx));
 
         // ── Layer 2: Temporarily suppress event-based prompt injection ──
         // Some extensions (st-image-auto-generation, AutoPic, etc.) inject
@@ -561,7 +667,6 @@ async function doGhostwrite() {
         // CHAT_COMPLETION_PROMPT_READY event, bypassing the extensionPrompts
         // cache entirely. They all check promptInjection.enabled before
         // injecting, so we temporarily set it to false for excluded extensions.
-        // The original value is restored in the finally block.
         for (const name of (settings.excludedExtensions || [])) {
             const extConf = extension_settings[name];
             if (!extConf?.promptInjection || extConf.promptInjection.enabled === undefined) continue;
@@ -569,33 +674,32 @@ async function doGhostwrite() {
             extConf.promptInjection.enabled = false;
         }
 
-        // If custom model mode, swap model before running pipeline
+        // ── Connection profile swap ──
         if (!settings.useMainApi) {
-            restoreModel = swapModel(settings);
+            restoreConnection = await swapConnectionProfile(settings.connectionProfile);
+        }
+
+        if (cancelRequested) {
+            toastr.info('대필을 중지했습니다.');
+            return;
         }
 
         const result = await runImpersonate(userInput);
 
-        if (result) {
+        if (cancelRequested) {
+            toastr.info('대필을 중지했습니다.');
+        } else if (result) {
             toastr.success('대필 완료!');
+            playGhostwriteNotification();
         } else {
             toastr.warning('대필 결과가 비어 있습니다.');
         }
     } catch (err) {
         console.error('[ST-ghostwrite] Generation error:', err);
-        toastr.error('대필 실패: ' + (err.message || err));
+        toastr.error('대필 실패: ' + (err?.message || err));
     } finally {
-        // ── Restore blanked extension prompt values ──
-        try {
-            const ctx = getContext();
-            for (const [key, originalValue] of savedPromptValues) {
-                if (ctx.extensionPrompts?.[key]) {
-                    ctx.extensionPrompts[key].value = originalValue;
-                }
-            }
-        } catch (e) {
-            console.warn('[ST-ghostwrite] Extension prompt restore failed', e);
-        }
+        // ── Restore hidden extension prompts ──
+        if (restorePrompts) restorePrompts();
 
         // ── Restore event-based injection flags ──
         for (const [name, originalEnabled] of savedInjectionFlags) {
@@ -609,55 +713,57 @@ async function doGhostwrite() {
         }
 
         if (wiFilterState) wiFilterState.active = false;
-
-        // Remove WI filter hook if still registered
         if (wiLoadFilterHandler) {
             eventSource.removeListener(event_types.WORLDINFO_ENTRIES_LOADED, wiLoadFilterHandler);
         }
-
-        // Restore original model
-        try {
-            if (restoreModel) {
-                restoreModel();
-                // Force-save restored settings so a pending debounced save
-                // doesn't accidentally persist the swapped model to disk.
-                saveSettingsDebounced();
-            }
-        } catch (e) {
-            console.warn('[ST-ghostwrite] Model restore failed', e);
+        if (prefillHandler) {
+            eventSource.removeListener(event_types.CHAT_COMPLETION_PROMPT_READY, prefillHandler);
         }
 
+        // ── Restore original connection profile/state ──
+        try {
+            if (restoreConnection) await restoreConnection();
+        } catch (e) {
+            console.warn('[ST-ghostwrite] Connection restore failed', e);
+        }
+
+        // 복원이 모두 끝난 뒤에야 다시 실행할 수 있게 한다
         isGenerating = false;
+        cancelRequested = false;
         updateGenerateButton();
+
+        // 생성 중에 미뤄 둔 월드인포 목록 갱신
+        if (wiState.stale) {
+            wiState.stale = false;
+            refreshWIListIfVisible();
+        }
     }
 }
 
 function cancelGhostwrite() {
-    if (isGenerating) {
-        try {
-            const ctx = getContext();
-            ctx.stopGeneration();
-        } catch (_) { /* ignore */ }
-    }
-    isGenerating = false;
+    if (!isGenerating || cancelRequested) return;
+    cancelRequested = true;
+    try {
+        getContext().stopGeneration();
+    } catch (_) { /* ignore */ }
+    // isGenerating 은 doGhostwrite 의 finally 에서 복원이 끝난 뒤 해제된다
     updateGenerateButton();
 }
 
 // ── History Management ────────────────────────────────
 function addToHistory(text) {
     const settings = getSettings();
-    if (!settings.inputHistory) settings.inputHistory = [];
+    if (!Array.isArray(settings.inputHistory)) settings.inputHistory = [];
 
     // Remove duplicates
     const idx = settings.inputHistory.indexOf(text);
     if (idx !== -1) settings.inputHistory.splice(idx, 1);
 
-    // Add to front
     settings.inputHistory.unshift(text);
 
-    // Trim to max
-    if (settings.inputHistory.length > (settings.maxHistory || 30)) {
-        settings.inputHistory = settings.inputHistory.slice(0, settings.maxHistory || 30);
+    const max = settings.maxHistory || defaultSettings.maxHistory;
+    if (settings.inputHistory.length > max) {
+        settings.inputHistory = settings.inputHistory.slice(0, max);
     }
 
     saveSettings();
@@ -714,7 +820,7 @@ function createGhostwriteUI() {
                         </div>
                         <button id="gw-generate-btn" class="gw-generate-btn" title="대필 실행">
                             <i class="fa-solid fa-feather-pointed"></i>
-                            <span style="font-size: 14px !important;">대필</span>
+                            <span class="gw-btn-label">대필</span>
                         </button>
                     </div>
                 </div>
@@ -731,7 +837,6 @@ function createGhostwriteUI() {
             const textarea = document.querySelector('#gw-input');
             if (textarea) {
                 textarea.value = '';
-                textarea.style.height = 'auto';
                 const s = getSettings();
                 s.draftInput = '';
                 saveSettingsDebounced();
@@ -774,13 +879,6 @@ function createGhostwriteUI() {
     }
 }
 
-/**
- * 텍스트 내용에 맞춰 인풋창 높이 조절
- */
-function updateInputHeight() {
-    // No-op - height managed by CSS
-}
-
 function togglePanel() {
     panelVisible = !panelVisible;
     const panel = document.querySelector('#gw-panel');
@@ -813,13 +911,19 @@ function updateGenerateButton() {
     const btn = document.querySelector('#gw-generate-btn');
     if (!btn) return;
 
+    const stopping = isGenerating && cancelRequested;
     if (isGenerating) {
-        btn.innerHTML = '<i class="fa-solid fa-stop"></i><span style="font-size: 14px !important;">중지</span>';
+        btn.innerHTML = stopping
+            ? '<i class="fa-solid fa-spinner fa-spin"></i><span class="gw-btn-label">중지 중</span>'
+            : '<i class="fa-solid fa-stop"></i><span class="gw-btn-label">중지</span>';
+        btn.title = stopping ? '원래 상태로 되돌리는 중' : '대필 중지';
         btn.classList.add('gw-generating');
     } else {
-        btn.innerHTML = '<i class="fa-solid fa-feather-pointed"></i><span style="font-size: 14px !important;">대필</span>';
+        btn.innerHTML = '<i class="fa-solid fa-feather-pointed"></i><span class="gw-btn-label">대필</span>';
+        btn.title = '대필 실행';
         btn.classList.remove('gw-generating');
     }
+    btn.disabled = stopping;
 }
 
 // ── History Modal ─────────────────────────────────────
@@ -907,26 +1011,127 @@ function closeHistoryModal() {
 //  SETTINGS PANEL
 // ══════════════════════════════════════════════════════
 
+const collator = new Intl.Collator('ko');
+
+function isSectionOpen(id) {
+    return !!getSettings().openSections?.[id];
+}
+
+function sectionHtml(id, icon, title, body) {
+    return `
+        <div class="gw-sec${isSectionOpen(id) ? ' gw-open' : ''}" data-sec="${id}">
+            <div class="gw-sec-head">
+                <i class="fa-solid ${icon} gw-sec-icon"></i>
+                <span class="gw-sec-title">${title}</span>
+                <span class="gw-sec-meta" data-meta="${id}"></span>
+                <i class="fa-solid fa-chevron-down gw-sec-caret"></i>
+            </div>
+            <div class="gw-sec-body">${body}</div>
+        </div>`;
+}
+
 function createSettingsUI() {
-    const settings = getSettings();
+    const s = getSettings();
 
-    const sysProvider = settings.provider || 'openai';
-    const sysModel = settings.model || 'gpt-4o-mini';
+    const modelBody = `
+        <div class="gw-seg" id="gw_api_mode">
+            <button type="button" data-mode="main"><i class="fa-solid fa-plug"></i> 메인 API</button>
+            <button type="button" data-mode="profile"><i class="fa-solid fa-id-card"></i> 연결 프로필</button>
+        </div>
+        <div class="gw-hint" id="gw_api_hint"></div>
+        <div id="gw_profile_settings">
+            <div class="gw-inline">
+                <select id="gw_connection_profile" class="text_pole"></select>
+                <button type="button" id="gw_refresh_profiles_btn" class="menu_button gw-icon-only" title="연결 프로필 새로고침">
+                    <i class="fa-solid fa-rotate"></i>
+                </button>
+            </div>
+            <div id="gw_selected_profile_info" class="gw-hint"></div>
+        </div>`;
 
-    let providerOptions = '';
-    for (const key in PROVIDERS) {
-        const selected = sysProvider === key ? 'selected' : '';
-        providerOptions += `<option value="${key}" ${selected}>${escapeHtml(PROVIDERS[key].label)}</option>`;
-    }
+    const templateBody = `
+        <div class="gw-hint">
+            <code>[대필]</code> 자리에 입력한 내용이 들어갑니다. 없으면 지시문 맨 끝에 붙어요.
+            <code>{{user}}</code>, <code>{{char}}</code> 같은 ST 매크로도 쓸 수 있습니다.
+        </div>
+        <div class="gw-inline">
+            <select id="gw_template_preset_select" class="text_pole"></select>
+            <div class="gw-toolbar">
+                <button type="button" id="gw_tpl_new" class="menu_button gw-icon-only" title="새 프리셋으로 저장"><i class="fa-solid fa-plus"></i></button>
+                <button type="button" id="gw_tpl_save" class="menu_button gw-icon-only" title="선택한 프리셋에 덮어쓰기"><i class="fa-solid fa-floppy-disk"></i></button>
+                <button type="button" id="gw_tpl_rename" class="menu_button gw-icon-only" title="이름 변경"><i class="fa-solid fa-pen"></i></button>
+                <button type="button" id="gw_tpl_delete" class="menu_button gw-icon-only" title="프리셋 삭제"><i class="fa-solid fa-trash"></i></button>
+            </div>
+        </div>
+        <textarea id="gw_instruction_template" class="text_pole gw-template" rows="6" spellcheck="false">${escapeHtml(s.instructionTemplate || DEFAULT_INSTRUCTION_TEMPLATE)}</textarea>
+        <div id="gw_tpl_status" class="gw-tpl-status"></div>`;
 
-    const currentProviderModels = PROVIDER_MODELS[sysProvider] || [];
-    const isCustomModel = currentProviderModels.indexOf(sysModel) === -1 && sysModel !== '';
-    let modelOptions = '<option value="">모델 선택...</option>';
-    currentProviderModels.forEach(m => {
-        const selected = sysModel === m ? 'selected' : '';
-        modelOptions += `<option value="${m}" ${selected}>${m}</option>`;
-    });
-    modelOptions += `<option value="__custom__" ${isCustomModel ? 'selected' : ''}>직접 입력</option>`;
+    const prefillBody = `
+        <label class="checkbox_label gw-check">
+            <input type="checkbox" id="gw_prefill_enabled" ${s.prefillEnabled ? 'checked' : ''} />
+            <span>대필할 때 프리필 사용</span>
+        </label>
+        <div class="gw-hint">
+            대필 요청에만 아래 내용을 어시스턴트 메시지로 넣습니다. 일반 메시지에는 들어가지 않아요.
+            Chat Completion API에서만 동작하며, <code>{{user}}</code> 같은 ST 매크로를 쓸 수 있습니다.
+        </div>
+        <textarea id="gw_prefill_prompt" class="text_pole gw-template" rows="5" spellcheck="false" placeholder="프리필 내용을 입력하세요">${escapeHtml(s.prefillPrompt || '')}</textarea>
+        <div class="gw-field-row">
+            <span title="0: 프롬프트 맨 끝 / N: 끝에서 N번째 위치">삽입 위치 (Depth)</span>
+            <input type="number" id="gw_prefill_depth" class="text_pole gw-num" min="0" max="100" value="${Math.max(0, parseInt(s.prefillDepth, 10) || 0)}" />
+        </div>
+        <div class="gw-hint">0이면 프롬프트 맨 끝에, N이면 끝에서 N번째 메시지 앞에 들어갑니다.</div>`;
+
+    const promptsBody = `
+        <div class="gw-inline gw-inline-top">
+            <div class="gw-hint">
+                체크한 항목은 대필할 때만 빠지고, 일반 메시지에는 그대로 들어갑니다.
+                채팅을 연 상태에서 새로고침하면 지금 쓰이는 프롬프트가 모두 보여요.
+            </div>
+            <button type="button" id="gw_refresh_ext_list_btn" class="menu_button gw-icon-only" title="목록 새로고침">
+                <i class="fa-solid fa-rotate"></i>
+            </button>
+        </div>
+        <div id="gw_excluded_extensions" class="gw-box gw-scroll"></div>`;
+
+    const wiBody = `
+        <label class="checkbox_label gw-check">
+            <input type="checkbox" id="gw_scan_input" ${s.scanInputForWI ? 'checked' : ''} />
+            <span>대필 입력 내용의 키워드로도 월드인포 발동</span>
+        </label>
+        <div class="gw-hint">
+            지금 채팅에 들어가는 월드인포만 표시합니다. 대필에서 뺄 항목을 체크하세요.
+            책 오른쪽의 <b>전체</b>를 체크하면 그 책이 통째로 빠집니다.
+        </div>
+        <div class="gw-wi-tools">
+            <input type="search" id="gw_wi_search" class="text_pole gw-wi-search" placeholder="책·항목 검색" />
+            <div class="gw-seg gw-seg-sm" id="gw_wi_filter">
+                <button type="button" data-filter="all">전체</button>
+                <button type="button" data-filter="excluded">제외됨</button>
+            </div>
+            <button type="button" id="gw_wi_reload" class="menu_button gw-icon-only" title="다시 불러오기">
+                <i class="fa-solid fa-rotate"></i>
+            </button>
+        </div>
+        <div id="gw_wi_exclusion_list" class="gw-box gw-scroll"></div>
+        <div id="gw_wi_other" class="gw-wi-other"></div>`;
+
+    const miscBody = `
+        <label class="checkbox_label gw-check">
+            <input type="checkbox" id="gw_play_sound" ${s.playNotificationSound ? 'checked' : ''} />
+            <span>대필 완료 시 알림음 재생</span>
+        </label>
+        <label class="checkbox_label gw-check">
+            <input type="checkbox" id="gw_close_on_send" ${s.closeOnSend ? 'checked' : ''} />
+            <span>메시지를 보내면 대필 칸 닫기</span>
+        </label>
+        <div class="gw-field">
+            <div class="gw-field-row">
+                <span>히스토리 저장 개수</span>
+                <b id="gw_max_history_val">${s.maxHistory}</b>
+            </div>
+            <input type="range" id="gw_max_history" min="1" max="${MAX_HISTORY_LIMIT}" value="${s.maxHistory}" />
+        </div>`;
 
     const html = `
         <div class="gw-settings" id="gw_settings_content">
@@ -936,484 +1141,835 @@ function createSettingsUI() {
                     <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
                 </div>
                 <div class="inline-drawer-content">
-                    <label class="checkbox_label" style="margin: 5px 0 10px;">
-                        <input type="checkbox" id="gw_enabled" ${settings.enabled ? 'checked' : ''} />
+                    <label class="checkbox_label gw-check gw-master">
+                        <input type="checkbox" id="gw_enabled" ${s.enabled ? 'checked' : ''} />
                         <span>대필 활성화</span>
                     </label>
-                    <hr>
-
-                    <label class="checkbox_label" style="margin: 5px 0 10px;">
-                        <input type="checkbox" id="gw_use_main_api" ${settings.useMainApi ? 'checked' : ''} />
-                        <span>메인 API 모델 사용</span>
-                    </label>
-                    <div style="font-size: 11px!important; opacity: 0.7; margin-bottom: 8px;">
-                        체크 해제 시 대필 전용 프로바이더/모델을 설정할 수 있습니다.
-                        월드인포, 프롬프트 프리셋 등은 그대로 사용됩니다.
-                    </div>
-
-                    <div id="gw_custom_model_settings" style="${settings.useMainApi ? 'display:none;' : ''}">
-                        <div style="display:flex; gap:10px; margin-bottom:10px;">
-                            <div style="flex:1;">
-                                <label>프로바이더</label>
-                                <select id="gw_provider" class="text_pole">
-                                    ${providerOptions}
-                                </select>
-                            </div>
-                            <div style="flex:1;">
-                                <label>모델</label>
-                                <select id="gw_model_select" class="text_pole">
-                                    ${modelOptions}
-                                </select>
-                                <input type="text" id="gw_model_custom" class="text_pole" value="${escapeHtml(settings.customModelName || '')}" placeholder="모델명 직접 입력" style="margin-top:6px; ${isCustomModel ? '' : 'display:none;'}" />
-                            </div>
-                        </div>
-                    </div>
-                    <hr>
-
-                    <div style="margin-bottom:10px;">
-                        <label>히스토리 최대 저장 수: <span id="gw_max_history_val">${settings.maxHistory || 10}</span></label>
-                        <input type="range" id="gw_max_history" class="text_pole" min="1" max="30" value="${settings.maxHistory || 10}" style="width:100%;" />
-                    </div>
-                    <hr>
-
-                    <div style="margin-bottom:10px;">
-                        <label>대필 시 제외할 확장 프롬프트</label>
-                        <div style="font-size: 11px!important; opacity: 0.7; margin-bottom: 4px;">
-                            체크된 확장의 프롬프트가 대필 생성 시 제외됩니다.
-                        </div>
-                        <div style="display:flex; gap:4px; margin-bottom:6px; flex-wrap:wrap;">
-                            <button id="gw_optimize_btn" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0; padding: 6px 0;" title="구버전 설정 정리 및 매핑">
-                                <i class="fa-solid fa-wand-magic-sparkles"></i> 최적화
-                            </button>
-                            <button id="gw_diagnose_btn" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0; padding: 6px 0;" title="현재 제외 매칭 상태 진단">
-                                <i class="fa-solid fa-stethoscope"></i> 진단
-                            </button>
-                            <button id="gw_refresh_ext_list_btn" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0; padding: 6px 0;" title="제외 목록 다시 불러오기">
-                                <i class="fa-solid fa-rotate"></i> 새로고침
-                            </button>
-                        </div>
-                        <div id="gw_excluded_extensions" style="max-height:150px; overflow-y:auto; border:1px solid var(--SmartThemeBorderColor); border-radius:6px; padding:6px;"></div>
-                    </div>
-                    <hr>
-
-                    <div style="margin-bottom:10px;">
-                        <label>대필 시 제외할 월드인포</label>
-                        <div style="font-size: 11px!important; opacity: 0.7; margin-bottom: 4px;">
-                            전체 책 또는 개별 항목을 체크하여 대필 생성 시 제외합니다.
-                        </div>
-                        <button id="gw_load_wi" class="menu_button" style="margin-bottom:6px; width:100%; gap: 5px; font-size: 12px !important;padding: 6px 0;">
-                            <i class="fa-solid fa-book-open"></i> 월드인포 불러오기
-                        </button>
-                        <div id="gw_wi_exclusion_list" style="max-height:200px; overflow-y:auto; border:1px solid var(--SmartThemeBorderColor); border-radius:6px; padding:6px; font-size:12px!important;"></div>
-                    </div>
-                    <hr>
-
-                    <div style="margin-bottom:10px;">
-                        <label>대필 지시문 템플릿</label>
-                        <div style="font-size: 11px!important; opacity: 0.7; margin-bottom: 4px;">
-                            <code>[대필]</code>이 유저 입력으로 대체됩니다. <code>{{user}}</code> 등 ST 매크로 사용 가능.
-                        </div>
-                        <div style="display:flex; gap:6px; margin-bottom:6px; align-items:center;">
-                            <select id="gw_template_preset_select" class="text_pole" style="flex:1; height:auto; font-size:12px !important;box-sizing: border-box;">
-                                <option value="">-- 템플릿 선택 --</option>
-                            </select>
-                        </div>
-                        <div style="display:flex; gap:4px; margin-bottom:6px; flex-wrap:wrap;">
-                            <button id="gw_tpl_new" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0;padding: 6px 0;" title="새 템플릿">
-                                <i class="fa-solid fa-plus"></i> 새로
-                            </button>
-                            <button id="gw_tpl_save" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0;padding: 6px 0;" title="현재 내용 저장">
-                                <i class="fa-solid fa-floppy-disk"></i> 저장
-                            </button>
-                            <button id="gw_tpl_rename" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0;padding: 6px 0;" title="이름 변경">
-                                <i class="fa-solid fa-pen"></i> 이름
-                            </button>
-                            <button id="gw_tpl_delete" class="menu_button" style="flex:1; font-size:11px!important; gap:4px; min-width:0;padding: 6px 0;" title="삭제">
-                                <i class="fa-solid fa-trash"></i> 삭제
-                            </button>
-                        </div>
-                        <textarea id="gw_instruction_template" class="text_pole" rows="8" style="font-size: 12px!important; font-family: monospace;">${escapeHtml(settings.instructionTemplate || DEFAULT_INSTRUCTION_TEMPLATE)}</textarea>
-                    </div>
+                    ${sectionHtml('model', 'fa-microchip', '생성 모델', modelBody)}
+                    ${sectionHtml('template', 'fa-scroll', '지시문 템플릿', templateBody)}
+                    ${sectionHtml('prefill', 'fa-quote-left', '프리필', prefillBody)}
+                    ${sectionHtml('prompts', 'fa-puzzle-piece', '제외할 확장 프롬프트', promptsBody)}
+                    ${sectionHtml('wi', 'fa-book-atlas', '제외할 월드인포', wiBody)}
+                    ${sectionHtml('misc', 'fa-sliders', '기타', miscBody)}
                 </div>
             </div>
         </div>
     `;
 
-    // Append to Extensions settings area
     const settingsContainer = document.querySelector('#extensions_settings2');
-    if (settingsContainer) {
-        const div = document.createElement('div');
-        div.innerHTML = html;
-        settingsContainer.appendChild(div.firstElementChild);
-    }
+    if (!settingsContainer) return;
+    const div = document.createElement('div');
+    div.innerHTML = html;
+    settingsContainer.appendChild(div.firstElementChild);
 
-    // Bind settings events
     bindSettingsEvents();
-    populateExcludedExtensionsList();
+    updateApiModeUI();
+    populateConnectionProfiles();
+    renderTemplateSelect();
+    updateSectionMeta();
+    observeLazySections();
 }
 
-function populateExcludedExtensionsList() {
-    const container = document.querySelector('#gw_excluded_extensions');
-    if (!container) return;
+// ── Section summaries (헤더 오른쪽 한 줄 요약) ──
+function setSectionMeta(id, text, warn = false) {
+    const el = document.querySelector(`#gw_settings_content [data-meta="${id}"]`);
+    if (!el) return;
+    el.textContent = text || '';
+    el.classList.toggle('gw-meta-warn', !!warn);
+}
+
+function isTemplateDirty() {
+    const s = getSettings();
+    const active = s.activeTemplatePreset;
+    return !!active && s.templatePresets?.[active] !== undefined && s.templatePresets[active] !== s.instructionTemplate;
+}
+
+/** @param {string[]} [only] 갱신할 섹션 (생략하면 전부) */
+function updateSectionMeta(only) {
+    const s = getSettings();
+    const want = id => !only || only.includes(id);
+
+    if (!want('model')) { /* skip */ } else if (s.useMainApi) {
+        setSectionMeta('model', '메인 API');
+    } else {
+        const profile = getConnectionProfiles().find(p => p.id === s.connectionProfile);
+        setSectionMeta('model', profile ? profile.name : '프로필 미선택', !profile);
+    }
+
+    const active = s.activeTemplatePreset;
+    if (!want('template')) { /* skip */ } else if (active && s.templatePresets?.[active] !== undefined) {
+        setSectionMeta('template', active + (isTemplateDirty() ? ' (수정됨)' : ''));
+    } else {
+        setSectionMeta('template', '사용자 지정');
+    }
+
+    if (!want('prefill')) { /* skip */ } else if (s.prefillEnabled) {
+        const empty = !String(s.prefillPrompt || '').trim();
+        setSectionMeta('prefill', empty ? '켜짐 · 내용 없음' : `켜짐 · Depth ${Math.max(0, parseInt(s.prefillDepth, 10) || 0)}`, empty);
+    } else {
+        setSectionMeta('prefill', '꺼짐');
+    }
+
+    if (want('prompts')) {
+        const promptCount = (s.excludedExtensions || []).length;
+        setSectionMeta('prompts', promptCount ? `${promptCount}개 제외` : '');
+    }
+
+    if (!want('wi')) { /* skip */ } else if (wiState.loaded) {
+        const n = countCurrentWIExcluded();
+        setSectionMeta('wi', n ? `${n}개 제외` : '');
+    } else {
+        setSectionMeta('wi', '');
+    }
+}
+
+// ── Generation model ──
+function updateApiModeUI() {
+    const s = getSettings();
+    document.querySelectorAll('#gw_api_mode button').forEach(btn => {
+        btn.classList.toggle('gw-active', (btn.dataset.mode === 'main') === !!s.useMainApi);
+    });
+    const profileBox = document.querySelector('#gw_profile_settings');
+    if (profileBox) profileBox.hidden = !!s.useMainApi;
+    const hint = document.querySelector('#gw_api_hint');
+    if (hint) {
+        hint.textContent = s.useMainApi
+            ? '지금 연결된 API와 모델로 대필합니다.'
+            : '대필하는 동안만 선택한 연결 프로필로 바꿨다가, 끝나면 원래 연결로 되돌립니다.';
+    }
+    updateSectionMeta();
+}
+
+function populateConnectionProfiles() {
+    const select = document.querySelector('#gw_connection_profile');
+    if (!select) return;
 
     const settings = getSettings();
-    const excluded = settings.excludedExtensions || [];
-    const extNames = getExclusionCandidateNames();
+    const profiles = getConnectionProfiles().filter(p => p && p.id);
 
-    if (extNames.length === 0) {
-        container.innerHTML = '<div style="font-size:12px!important; opacity:0.6; padding:4px;">감지된 확장 프롬프트가 없습니다.</div>';
+    if (profiles.length === 0) {
+        select.innerHTML = '<option value="">(저장된 연결 프로필 없음)</option>';
+        updateProfileInfo(null);
+        updateSectionMeta();
         return;
     }
 
-    container.innerHTML = extNames.map(name => `
-        <label class="checkbox_label" style="margin:2px 0; font-size:12px!important;">
-            <input type="checkbox" data-ext="${escapeHtml(name)}" ${excluded.includes(name) ? 'checked' : ''} />
-            <span>${escapeHtml(name)}</span>
-        </label>
-    `).join('');
+    let html = '<option value="">-- 연결 프로필 선택 --</option>';
+    for (const profile of profiles) {
+        const selected = profile.id === settings.connectionProfile ? ' selected' : '';
+        html += `<option value="${escapeAttr(profile.id)}"${selected}>${escapeHtml(profile.name || `프로필 (${profile.id})`)}</option>`;
+    }
+    select.innerHTML = html;
 
-    container.querySelectorAll('input[type="checkbox"]').forEach(cb => {
-        cb.addEventListener('change', function () {
-            const s = getSettings();
-            if (!s.excludedExtensions) s.excludedExtensions = [];
-            const extName = this.dataset.ext;
-            if (this.checked) {
-                if (!s.excludedExtensions.includes(extName)) {
-                    s.excludedExtensions.push(extName);
-                }
-            } else {
-                s.excludedExtensions = s.excludedExtensions.filter(e => e !== extName);
+    updateProfileInfo(profiles.find(p => p.id === settings.connectionProfile) || null);
+    updateSectionMeta();
+}
+
+function updateProfileInfo(profile) {
+    const infoDiv = document.querySelector('#gw_selected_profile_info');
+    if (!infoDiv) return;
+
+    if (!profile) {
+        infoDiv.textContent = getConnectionProfiles().length > 0
+            ? '대필에 사용할 연결 프로필을 선택해주세요.'
+            : 'SillyTavern 연결 관리자(Connection Manager)에서 프로필을 먼저 만들어주세요.';
+        return;
+    }
+
+    const parts = [];
+    if (profile.api) parts.push(`API: ${profile.api}`);
+    if (profile.model) parts.push(`모델: ${profile.model}`);
+    if (profile.preset) parts.push(`프리셋: ${profile.preset}`);
+    infoDiv.textContent = parts.length > 0 ? parts.join(' · ') : profile.name;
+}
+
+// ── Instruction template ──
+function renderTemplateSelect() {
+    const sel = document.querySelector('#gw_template_preset_select');
+    if (!sel) return;
+    const s = getSettings();
+    const presets = s.templatePresets || {};
+    const active = presets[s.activeTemplatePreset] !== undefined ? s.activeTemplatePreset : '';
+
+    let html = `<option value=""${active ? '' : ' selected'}>(사용자 지정)</option>`;
+    for (const name of Object.keys(presets).sort(collator.compare)) {
+        html += `<option value="${escapeAttr(name)}"${name === active ? ' selected' : ''}>${escapeHtml(name)}</option>`;
+    }
+    sel.innerHTML = html;
+    updateTemplateStatus();
+}
+
+function updateTemplateStatus() {
+    const el = document.querySelector('#gw_tpl_status');
+    if (el) {
+        const dirty = isTemplateDirty();
+        el.hidden = !dirty;
+        el.innerHTML = dirty
+            ? `<i class="fa-solid fa-circle-exclamation"></i> 프리셋 "${escapeHtml(getSettings().activeTemplatePreset)}"에 저장하지 않은 변경이 있어요. 지금 내용은 대필에 바로 적용됩니다.`
+            : '';
+    }
+    updateSectionMeta(['template']);
+}
+
+function setTemplateText(text) {
+    const s = getSettings();
+    s.instructionTemplate = text;
+    const te = document.querySelector('#gw_instruction_template');
+    if (te && te.value !== text) te.value = text;
+}
+
+async function promptNewPresetName(message, initial = '') {
+    const name = await callGenericPopup(message, POPUP_TYPE.INPUT, initial);
+    const clean = typeof name === 'string' ? name.trim() : '';
+    if (!clean) return null;
+    if (getSettings().templatePresets?.[clean] !== undefined) {
+        toastr.warning('이미 있는 이름입니다.');
+        return null;
+    }
+    return clean;
+}
+
+function bindTemplateEvents() {
+    const sel = document.querySelector('#gw_template_preset_select');
+    const te = document.querySelector('#gw_instruction_template');
+
+    // 편집 내용은 바로 대필에 쓰인다 (프리셋 저장은 별개)
+    te?.addEventListener('input', () => {
+        getSettings().instructionTemplate = te.value;
+        saveSettings();
+        updateTemplateStatus();
+    });
+
+    sel?.addEventListener('change', async function () {
+        const s = getSettings();
+        const name = this.value;
+        // 다른 프리셋을 고르면 편집 내용이 덮어써지므로 확인 ('사용자 지정'은 내용을 그대로 둠)
+        if (name && isTemplateDirty() && name !== s.activeTemplatePreset) {
+            const ok = await callGenericPopup(
+                `프리셋 "${escapeHtml(s.activeTemplatePreset)}"에 저장하지 않은 변경이 있어요. 버리고 바꿀까요?`,
+                POPUP_TYPE.CONFIRM,
+            );
+            if (!ok) {
+                renderTemplateSelect();
+                return;
             }
-            saveSettings();
-        });
+        }
+        s.activeTemplatePreset = name;
+        if (name && s.templatePresets?.[name] !== undefined) setTemplateText(s.templatePresets[name]);
+        saveSettings();
+        updateTemplateStatus();
+    });
+
+    document.querySelector('#gw_tpl_new')?.addEventListener('click', async () => {
+        const name = await promptNewPresetName('새 프리셋 이름을 입력하세요. 지금 지시문 내용으로 저장됩니다.');
+        if (!name) return;
+        const s = getSettings();
+        s.templatePresets[name] = s.instructionTemplate;
+        s.activeTemplatePreset = name;
+        saveSettings();
+        renderTemplateSelect();
+        toastr.success(`프리셋 "${name}"을(를) 만들었습니다.`);
+    });
+
+    document.querySelector('#gw_tpl_save')?.addEventListener('click', async () => {
+        const s = getSettings();
+        const active = s.activeTemplatePreset;
+        if (!active || s.templatePresets?.[active] === undefined) {
+            // 선택된 프리셋이 없으면 새로 저장
+            const name = await promptNewPresetName('저장할 프리셋 이름을 입력하세요.');
+            if (!name) return;
+            s.templatePresets[name] = s.instructionTemplate;
+            s.activeTemplatePreset = name;
+            toastr.success(`프리셋 "${name}"을(를) 만들었습니다.`);
+        } else {
+            s.templatePresets[active] = s.instructionTemplate;
+            toastr.success(`프리셋 "${active}"에 저장했습니다.`);
+        }
+        saveSettings();
+        renderTemplateSelect();
+    });
+
+    document.querySelector('#gw_tpl_rename')?.addEventListener('click', async () => {
+        const s = getSettings();
+        const oldName = s.activeTemplatePreset;
+        if (!oldName || s.templatePresets?.[oldName] === undefined) {
+            toastr.warning('이름을 바꿀 프리셋을 선택하세요.');
+            return;
+        }
+        const newName = await promptNewPresetName(`"${escapeHtml(oldName)}"의 새 이름을 입력하세요.`, oldName);
+        if (!newName) return;
+        s.templatePresets[newName] = s.templatePresets[oldName];
+        delete s.templatePresets[oldName];
+        s.activeTemplatePreset = newName;
+        saveSettings();
+        renderTemplateSelect();
+        toastr.success('프리셋 이름을 바꿨습니다.');
+    });
+
+    document.querySelector('#gw_tpl_delete')?.addEventListener('click', async () => {
+        const s = getSettings();
+        const name = s.activeTemplatePreset;
+        if (!name || s.templatePresets?.[name] === undefined) {
+            toastr.warning('삭제할 프리셋을 선택하세요.');
+            return;
+        }
+        if (Object.keys(s.templatePresets).length <= 1) {
+            toastr.warning('마지막 프리셋은 삭제할 수 없습니다.');
+            return;
+        }
+        const ok = await callGenericPopup(`프리셋 "${escapeHtml(name)}"을(를) 삭제할까요? 지금 편집 중인 지시문은 그대로 남습니다.`, POPUP_TYPE.CONFIRM);
+        if (!ok) return;
+        delete s.templatePresets[name];
+        s.activeTemplatePreset = '';
+        saveSettings();
+        renderTemplateSelect();
+        toastr.success(`프리셋 "${name}"을(를) 삭제했습니다.`);
     });
 }
 
-async function populateWIExclusionList() {
-    const container = document.querySelector('#gw_wi_exclusion_list');
+// ── Extension prompt exclusion ──
+const PROMPT_KIND_GROUPS = [
+    { kind: 'builtin', title: '기본 기능' },
+    { kind: 'extension', title: '확장 프로그램' },
+    { kind: 'inject', title: '/inject 주입 (QR · 스크립트)' },
+];
+
+async function populateExcludedExtensionsList() {
+    const container = document.querySelector('#gw_excluded_extensions');
     if (!container) return;
 
-    container.innerHTML = '<div style="opacity:0.6; padding:4px;"><i class="fa-solid fa-spinner fa-spin"></i> 로딩 중...</div>';
+    let candidates = collectPromptCandidates();
+    await resolveExtensionDisplayNames(candidates.filter(c => c.kind === 'extension').map(c => c.id));
+    candidates = collectPromptCandidates(); // 이름 갱신 반영
 
-    try {
-        const entries = await getSortedEntries();
-        const settings = getSettings();
-        if (!settings.excludedWIBooks) settings.excludedWIBooks = [];
-        if (!settings.excludedWIEntries) settings.excludedWIEntries = [];
+    const excluded = getSettings().excludedExtensions || [];
 
-        // Group entries by book name
-        const books = {};
-        for (const entry of entries) {
-            // Only show entries that are currently enabled (not already disabled)
-            if (entry.disable) continue;
-            const bookName = entry.world || '(unknown)';
-            if (!books[bookName]) books[bookName] = [];
-            books[bookName].push(entry);
+    let html = '';
+    for (const group of PROMPT_KIND_GROUPS) {
+        const items = candidates.filter(c => c.kind === group.kind);
+        if (group.kind !== 'builtin') items.sort((a, b) => collator.compare(a.label, b.label));
+        if (!items.length) continue;
+        html += `<div class="gw-group-title">${escapeHtml(group.title)}</div>`;
+        for (const item of items) {
+            const checked = excluded.includes(item.id);
+            const showId = item.label !== item.id && item.kind !== 'builtin';
+            html += `
+                <label class="gw-row${checked ? ' gw-excluded' : ''}${item.detected ? '' : ' gw-undetected'}" title="${escapeAttr(item.id)}">
+                    <input type="checkbox" data-ext="${escapeAttr(item.id)}" ${checked ? 'checked' : ''} />
+                    <span class="gw-row-label">${escapeHtml(item.label)}</span>
+                    ${showId ? `<span class="gw-row-sub">${escapeHtml(item.id)}</span>` : ''}
+                    ${item.detected ? '' : '<span class="gw-row-sub">감지 안 됨</span>'}
+                </label>`;
         }
+    }
+    container.innerHTML = html || '<div class="gw-empty">감지된 확장 프롬프트가 없습니다.</div>';
+    updateSectionMeta();
+}
 
-        if (Object.keys(books).length === 0) {
-            container.innerHTML = '<div style="opacity:0.6; padding:4px;">활성화된 월드인포가 없습니다.</div>';
-            return;
-        }
+// ── World Info exclusion (현재 채팅 기준) ──
+const wiState = {
+    loaded: false,
+    /** 생성 중이라 갱신을 미뤘는지 */
+    stale: false,
+    /** @type {Map<string, object[]>} 현재 채팅에 들어가는 책 → 항목 */
+    books: new Map(),
+    filter: 'all',
+    query: '',
+    /** 펼쳐 둔 책 */
+    open: new Set(),
+};
+let wiLoadToken = 0;
 
-        container.innerHTML = '';
+function getWIEntryLabel(entry) {
+    if (entry.comment) return String(entry.comment);
+    if (Array.isArray(entry.key) && entry.key.length) return entry.key.join(', ');
+    return `UID ${entry.uid}`;
+}
 
-        for (const [bookName, bookEntries] of Object.entries(books)) {
-            const bookDiv = document.createElement('div');
-            bookDiv.style.cssText = 'margin-bottom:6px;';
+/** 현재 채팅의 책 중 대필에서 빠지는 항목 수 */
+function countCurrentWIExcluded() {
+    let n = 0;
+    for (const [book, entries] of wiState.books) {
+        if (isWIBookExcluded(book)) n += entries.length;
+        else n += entries.filter(e => isWIEntryExcluded(book, e.uid)).length;
+    }
+    return n;
+}
 
-            const isBookExcluded = settings.excludedWIBooks.includes(bookName);
+/** 현재 채팅에 없는 책에 걸린 제외 설정 */
+function getOtherChatExclusions() {
+    const s = getSettings();
+    const current = new Set(wiState.books.keys());
+    return {
+        books: (s.excludedWIBooks || []).filter(b => !current.has(b)),
+        entries: (s.excludedWIEntries || []).filter(e => !current.has(e.world)),
+    };
+}
 
-            // Book header with checkbox
-            const bookHeader = document.createElement('div');
-            bookHeader.style.cssText = 'display:flex; align-items:center; gap:4px; cursor:pointer; font-weight:bold; padding:2px 0;';
-            bookHeader.innerHTML = `
-                <input type="checkbox" class="gw-wi-book-cb" data-book="${escapeHtml(bookName)}" ${isBookExcluded ? 'checked' : ''} title="전체 책 제외" />
-                <i class="fa-solid fa-caret-right gw-wi-toggle" style="width:12px; transition:transform 0.15s;"></i>
-                <i class="fa-solid fa-book" style="opacity:0.6;"></i>
-                <span>${escapeHtml(bookName)}</span>
-                <span style="opacity:0.5; font-weight:normal; margin-left:auto;">(${bookEntries.length})</span>
-            `;
+// ── 화면에 보일 때만 목록 갱신 ──
+// 설정 패널·섹션이 닫혀 있거나 스크롤 밖에 있으면 무거운 작업(월드인포 전체 로딩 등)을 미뤄 두고,
+// 실제로 보이게 되는 순간 한 번만 실행한다.
+const lazySections = {
+    wi: { visible: false, pending: true, run: () => loadWIEntries() },
+    prompts: { visible: false, pending: true, run: () => populateExcludedExtensionsList() },
+};
 
-            // Entry list (collapsible)
-            const entryList = document.createElement('div');
-            entryList.style.cssText = 'display:none; padding-left:20px; margin-top:2px;';
-
-            for (const entry of bookEntries) {
-                const label = entry.comment || (entry.key && entry.key.length ? entry.key.join(', ') : `UID ${entry.uid}`);
-                const isEntryExcluded = settings.excludedWIEntries.some(e => e.world === bookName && e.uid === entry.uid);
-                const entryLabel = document.createElement('label');
-                entryLabel.className = 'checkbox_label';
-                entryLabel.style.cssText = 'margin:1px 0; font-size:11px!important; display:flex; align-items:center; gap:4px;';
-                entryLabel.innerHTML = `
-                    <input type="checkbox" class="gw-wi-entry-cb" data-book="${escapeHtml(bookName)}" data-uid="${entry.uid}" ${isEntryExcluded ? 'checked' : ''} />
-                    <span style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(label)}</span>
-                `;
-                entryList.appendChild(entryLabel);
-            }
-
-            bookDiv.appendChild(bookHeader);
-            bookDiv.appendChild(entryList);
-            container.appendChild(bookDiv);
-
-            // Toggle collapse
-            const toggleIcon = bookHeader.querySelector('.gw-wi-toggle');
-            bookHeader.addEventListener('click', (e) => {
-                if (e.target.type === 'checkbox') return;
-                const isOpen = entryList.style.display !== 'none';
-                entryList.style.display = isOpen ? 'none' : 'block';
-                toggleIcon.style.transform = isOpen ? '' : 'rotate(90deg)';
-            });
-        }
-
-        // Book checkbox events
-        container.querySelectorAll('.gw-wi-book-cb').forEach(cb => {
-            cb.addEventListener('change', function () {
-                const s = getSettings();
-                const book = this.dataset.book;
-                if (this.checked) {
-                    if (!s.excludedWIBooks.includes(book)) s.excludedWIBooks.push(book);
-                } else {
-                    s.excludedWIBooks = s.excludedWIBooks.filter(b => b !== book);
-                }
-                saveSettings();
-            });
-        });
-
-        // Entry checkbox events
-        container.querySelectorAll('.gw-wi-entry-cb').forEach(cb => {
-            cb.addEventListener('change', function () {
-                const s = getSettings();
-                const book = this.dataset.book;
-                const uid = parseInt(this.dataset.uid, 10);
-                if (this.checked) {
-                    if (!s.excludedWIEntries.some(e => e.world === book && e.uid === uid)) {
-                        s.excludedWIEntries.push({ world: book, uid });
-                    }
-                } else {
-                    s.excludedWIEntries = s.excludedWIEntries.filter(e => !(e.world === book && e.uid === uid));
-                }
-                saveSettings();
-            });
-        });
-    } catch (err) {
-        console.error('[ST-ghostwrite] Failed to load WI entries:', err);
-        container.innerHTML = '<div style="color:red; padding:4px;">월드인포 로딩 실패</div>';
+function requestSectionRefresh(id) {
+    const sec = lazySections[id];
+    if (!sec) return;
+    sec.pending = true;
+    if (sec.visible) {
+        sec.pending = false;
+        sec.run();
     }
 }
 
-// disableExcludedWI removed: WI exclusion is now handled entirely via
-// WORLDINFO_ENTRIES_LOADED event filter, which only modifies the temporary
-// scan input arrays — never the stored WI data objects.
+function observeLazySections() {
+    const bodies = Object.keys(lazySections)
+        .map(id => [id, document.querySelector(`#gw_settings_content .gw-sec[data-sec="${id}"] > .gw-sec-body`)])
+        .filter(([, el]) => el);
+
+    if (typeof IntersectionObserver !== 'function') {
+        // 구형 환경: 섹션이 펼쳐져 있으면 보이는 것으로 간주
+        for (const [id] of bodies) lazySections[id].visible = isSectionOpen(id);
+        for (const [id] of bodies) if (lazySections[id].visible) requestSectionRefresh(id);
+        return;
+    }
+
+    const observer = new IntersectionObserver((records) => {
+        for (const record of records) {
+            const sec = lazySections[record.target.dataset.lazy];
+            if (!sec) continue;
+            sec.visible = record.isIntersecting;
+            if (sec.visible && sec.pending) {
+                sec.pending = false;
+                sec.run();
+            }
+        }
+    });
+    for (const [id, el] of bodies) {
+        el.dataset.lazy = id;
+        observer.observe(el);
+    }
+}
+
+function refreshWIListIfVisible() {
+    requestSectionRefresh('wi');
+}
+
+async function loadWIEntries() {
+    const container = document.querySelector('#gw_wi_exclusion_list');
+    if (!container) return;
+
+    // 대필 중에는 월드인포 필터가 걸려 있어 목록이 왜곡되므로 끝난 뒤에 불러온다
+    if (isGenerating) {
+        wiState.stale = true;
+        return;
+    }
+    wiState.stale = false;
+    lazySections.wi.pending = false;
+
+    if (!wiState.loaded) {
+        container.innerHTML = '<div class="gw-empty"><i class="fa-solid fa-spinner fa-spin"></i> 불러오는 중...</div>';
+    }
+
+    const token = ++wiLoadToken;
+    try {
+        const entries = await getSortedEntries();
+        if (token !== wiLoadToken) return;
+
+        const books = new Map();
+        for (const entry of entries) {
+            if (entry.disable) continue; // 비활성 항목은 어차피 들어가지 않음
+            const bookName = String(entry.world || '');
+            if (!bookName) continue;
+            if (!books.has(bookName)) books.set(bookName, []);
+            books.get(bookName).push(entry);
+        }
+        wiState.books = new Map([...books.entries()].sort((a, b) => collator.compare(a[0], b[0])));
+        wiState.loaded = true;
+    } catch (err) {
+        if (token !== wiLoadToken) return;
+        console.error('[ST-ghostwrite] Failed to load WI entries:', err);
+        container.innerHTML = '<div class="gw-empty gw-error">월드인포를 불러오지 못했습니다.</div>';
+        return;
+    }
+
+    renderWIList();
+    renderWIOther();
+    updateSectionMeta();
+}
+
+function updateWIBookState(bookEl) {
+    const book = bookEl.dataset.book;
+    const entries = wiState.books.get(book) || [];
+    const bookExcluded = isWIBookExcluded(book);
+
+    bookEl.classList.toggle('gw-excluded', bookExcluded);
+    const bookCb = bookEl.querySelector('.gw-wi-book-cb');
+    if (bookCb) bookCb.checked = bookExcluded;
+
+    bookEl.querySelectorAll('.gw-wi-entry').forEach(row => {
+        const cb = row.querySelector('input');
+        const excluded = bookExcluded || isWIEntryExcluded(book, row.dataset.uid);
+        cb.checked = excluded;
+        cb.disabled = bookExcluded;
+        row.classList.toggle('gw-excluded', excluded);
+    });
+
+    const count = entries.filter(e => isWIEntryExcluded(book, e.uid)).length;
+    const badge = bookEl.querySelector('.gw-wi-badge');
+    if (badge) {
+        badge.classList.toggle('gw-badge-on', bookExcluded || count > 0);
+        if (bookExcluded) badge.textContent = '전체 제외';
+        else if (count) badge.textContent = `${count}/${entries.length} 제외`;
+        else badge.textContent = `${entries.length}개`;
+    }
+}
+
+/** 책 하나에 한 번에 그리는 항목 수 (나머지는 '더 보기'로) */
+const WI_ROW_LIMIT = 100;
+/** 책별로 지금 표시 대상인 항목 (검색·필터 적용 후) */
+const wiVisibleRows = new Map();
+
+function wiEntriesHtml(entries, limit = WI_ROW_LIMIT) {
+    let html = '';
+    const count = Math.min(entries.length, limit);
+    for (let i = 0; i < count; i++) {
+        const entry = entries[i];
+        const label = escapeHtml(getWIEntryLabel(entry));
+        html += `<label class="gw-row gw-wi-entry" data-uid="${escapeAttr(entry.uid)}"><input type="checkbox" /><span class="gw-row-label" title="${label}">${label}</span></label>`;
+    }
+    if (entries.length > count) {
+        html += `<button type="button" class="gw-wi-more">${entries.length - count}개 더 보기</button>`;
+    }
+    return html;
+}
+
+function renderWIList() {
+    const container = document.querySelector('#gw_wi_exclusion_list');
+    if (!container) return;
+
+    document.querySelectorAll('#gw_wi_filter button').forEach(btn => {
+        btn.classList.toggle('gw-active', btn.dataset.filter === wiState.filter);
+    });
+
+    if (!wiState.books.size) {
+        container.innerHTML = '<div class="gw-empty">지금 채팅에 연결된 월드인포가 없습니다.</div>';
+        return;
+    }
+
+    const q = wiState.query.trim().toLowerCase();
+    const onlyExcluded = wiState.filter === 'excluded';
+    const scrollTop = container.scrollTop;
+
+    wiVisibleRows.clear();
+    let html = '';
+    for (const [book, entries] of wiState.books) {
+        const bookExcluded = isWIBookExcluded(book);
+        const bookMatch = !q || book.toLowerCase().includes(q);
+        const rows = entries.filter(e => {
+            if (onlyExcluded && !bookExcluded && !isWIEntryExcluded(book, e.uid)) return false;
+            return bookMatch || getWIEntryLabel(e).toLowerCase().includes(q);
+        });
+        if (!rows.length) continue;
+        wiVisibleRows.set(book, rows);
+
+        const open = wiState.open.has(book) || !!q || onlyExcluded;
+        html += `
+            <div class="gw-wi-book${open ? ' gw-open' : ''}" data-book="${escapeAttr(book)}">
+                <div class="gw-wi-book-head">
+                    <i class="fa-solid fa-caret-right gw-wi-caret"></i>
+                    <span class="gw-wi-book-name" title="${escapeAttr(book)}">${escapeHtml(book)}</span>
+                    <span class="gw-wi-badge"></span>
+                    <label class="gw-wi-book-toggle" title="이 책의 모든 항목을 대필에서 제외">
+                        <input type="checkbox" class="gw-wi-book-cb" /> 전체
+                    </label>
+                </div>
+                <div class="gw-wi-entries"${open ? '' : ' data-lazy="1"'}>${open ? wiEntriesHtml(rows) : ''}</div>
+            </div>`;
+    }
+
+    container.innerHTML = html || `<div class="gw-empty">${onlyExcluded && !q ? '이 채팅에서 제외한 월드인포가 없습니다.' : '검색 결과가 없습니다.'}</div>`;
+    container.querySelectorAll('.gw-wi-book').forEach(updateWIBookState);
+    container.scrollTop = scrollTop;
+}
+
+function renderWIOther() {
+    const el = document.querySelector('#gw_wi_other');
+    if (!el) return;
+    if (!wiState.loaded) {
+        el.innerHTML = '';
+        return;
+    }
+    const { books, entries } = getOtherChatExclusions();
+    const n = books.length + entries.length;
+    el.innerHTML = n
+        ? `<i class="fa-solid fa-circle-info"></i>
+           <span>다른 채팅용 제외 설정 ${n}개는 숨겨져 있어요. 해당 책이 들어가는 채팅에서는 계속 적용됩니다.</span>
+           <button type="button" class="menu_button gw-link-btn" id="gw_wi_other_manage">관리</button>`
+        : '';
+}
+
+/** 현재 채팅에 없는 책의 제외 설정을 팝업에서 확인·해제 */
+async function openOtherWIPopup() {
+    const root = document.createElement('div');
+    root.className = 'gw-settings gw-popup-wi';
+
+    const render = async () => {
+        const { books, entries } = getOtherChatExclusions();
+        if (!books.length && !entries.length) {
+            root.innerHTML = '<div class="gw-empty">다른 채팅용 제외 설정이 없습니다.</div>';
+            return;
+        }
+
+        const byBook = new Map();
+        for (const b of books) byBook.set(b, { whole: true, uids: [] });
+        for (const e of entries) {
+            if (!byBook.has(e.world)) byBook.set(e.world, { whole: false, uids: [] });
+            byBook.get(e.world).uids.push(Number(e.uid));
+        }
+
+        const data = new Map();
+        await Promise.all([...byBook.keys()].map(async (book) => {
+            try {
+                data.set(book, (await loadWorldInfo(book))?.entries || null);
+            } catch {
+                data.set(book, null);
+            }
+        }));
+
+        let html = `<div class="gw-summary-head"><span>다른 채팅용 제외 설정 (${books.length + entries.length})</span>
+            <button type="button" class="menu_button gw-summary-clear">모두 해제</button></div>`;
+        for (const book of [...byBook.keys()].sort(collator.compare)) {
+            const info = byBook.get(book);
+            const bookData = data.get(book);
+            html += `<div class="gw-summary-book" data-book="${escapeAttr(book)}">
+                <div class="gw-summary-book-name"><i class="fa-solid fa-book"></i> ${escapeHtml(book)}${bookData ? '' : ' <span class="gw-row-sub">(찾을 수 없는 책)</span>'}</div>
+                <div class="gw-chips">`;
+            if (info.whole) {
+                html += `<span class="gw-chip gw-chip-book">책 전체<button type="button" class="gw-chip-x" data-type="book" title="해제">×</button></span>`;
+            }
+            for (const uid of info.uids) {
+                const entry = bookData ? Object.values(bookData).find(x => Number(x.uid) === uid) : null;
+                const label = entry ? getWIEntryLabel(entry) : `UID ${uid}`;
+                html += `<span class="gw-chip${info.whole ? ' gw-chip-dim' : ''}" title="${escapeAttr(label)}">${escapeHtml(label)}<button type="button" class="gw-chip-x" data-type="entry" data-uid="${uid}" title="해제">×</button></span>`;
+            }
+            html += '</div></div>';
+        }
+        root.innerHTML = html;
+    };
+
+    root.addEventListener('click', async (e) => {
+        const x = e.target.closest('.gw-chip-x');
+        if (x) {
+            const book = x.closest('.gw-summary-book').dataset.book;
+            if (x.dataset.type === 'book') setWIBookExcluded(book, false);
+            else setWIEntryExcluded(book, x.dataset.uid, false);
+            await render();
+            return;
+        }
+        if (e.target.closest('.gw-summary-clear')) {
+            const ok = await callGenericPopup('다른 채팅용 월드인포 제외 설정을 모두 해제할까요?', POPUP_TYPE.CONFIRM);
+            if (!ok) return;
+            const { books, entries } = getOtherChatExclusions();
+            const s = getSettings();
+            const bookSet = new Set(books);
+            const entrySet = new Set(entries.map(en => normalizeWIEntryKey(en.world, en.uid)));
+            s.excludedWIBooks = (s.excludedWIBooks || []).filter(b => !bookSet.has(b));
+            s.excludedWIEntries = (s.excludedWIEntries || []).filter(en => !entrySet.has(normalizeWIEntryKey(en.world, en.uid)));
+            invalidateWIExclusionIndex();
+            saveSettings();
+            await render();
+        }
+    });
+
+    await render();
+    await callGenericPopup(root, POPUP_TYPE.TEXT, '', { allowVerticalScrolling: true, okButton: '닫기' });
+    renderWIOther();
+    updateSectionMeta();
+}
+
+function bindWIEvents() {
+    const container = document.querySelector('#gw_wi_exclusion_list');
+    if (!container) return;
+
+    container.addEventListener('click', (e) => {
+        const more = e.target.closest('.gw-wi-more');
+        if (more) {
+            const bookEl = more.closest('.gw-wi-book');
+            const list = more.parentElement;
+            list.innerHTML = wiEntriesHtml(wiVisibleRows.get(bookEl.dataset.book) || [], Infinity);
+            updateWIBookState(bookEl);
+            return;
+        }
+
+        const head = e.target.closest('.gw-wi-book-head');
+        if (!head || e.target.closest('.gw-wi-book-toggle')) return;
+        const bookEl = head.parentElement;
+        const open = bookEl.classList.toggle('gw-open');
+        if (open) wiState.open.add(bookEl.dataset.book);
+        else wiState.open.delete(bookEl.dataset.book);
+
+        // 접혀 있던 책은 처음 펼칠 때 항목을 그린다 (검색·필터가 없을 때만 접힌 채로 그려짐)
+        const list = bookEl.querySelector('.gw-wi-entries[data-lazy]');
+        if (open && list) {
+            list.innerHTML = wiEntriesHtml(wiVisibleRows.get(bookEl.dataset.book) || []);
+            list.removeAttribute('data-lazy');
+            updateWIBookState(bookEl);
+        }
+    });
+
+    container.addEventListener('change', (e) => {
+        const bookEl = e.target.closest('.gw-wi-book');
+        if (!bookEl) return;
+        if (e.target.classList.contains('gw-wi-book-cb')) {
+            setWIBookExcluded(bookEl.dataset.book, e.target.checked);
+        } else {
+            const row = e.target.closest('.gw-wi-entry');
+            if (!row) return;
+            setWIEntryExcluded(bookEl.dataset.book, row.dataset.uid, e.target.checked);
+        }
+        updateWIBookState(bookEl);
+        updateSectionMeta(['wi']);
+    });
+
+    // 한 글자마다 다시 그리지 않도록 잠깐 모아서 처리
+    let searchTimer = null;
+    document.querySelector('#gw_wi_search')?.addEventListener('input', function () {
+        wiState.query = this.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(renderWIList, 150);
+    });
+
+    document.querySelectorAll('#gw_wi_filter button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            wiState.filter = btn.dataset.filter;
+            renderWIList();
+        });
+    });
+
+    document.querySelector('#gw_wi_reload')?.addEventListener('click', () => loadWIEntries());
+
+    document.querySelector('#gw_wi_other')?.addEventListener('click', (e) => {
+        if (e.target.closest('#gw_wi_other_manage')) openOtherWIPopup();
+    });
+}
 
 function bindSettingsEvents() {
-    const settings = getSettings();
+    const root = document.querySelector('#gw_settings_content');
+    if (!root) return;
 
-    document.querySelector('#gw_enabled')?.addEventListener('change', function () {
-        settings.enabled = this.checked;
+    // ── Collapsible sections ──
+    root.querySelectorAll('.gw-sec-head').forEach(head => {
+        head.addEventListener('click', () => {
+            const sec = head.parentElement;
+            const id = sec.dataset.sec;
+            const open = sec.classList.toggle('gw-open');
+            const s = getSettings();
+            s.openSections = { ...(s.openSections || {}), [id]: open };
+            saveSettings();
+            // 목록 갱신은 섹션이 실제로 보이게 될 때 observeLazySections 가 처리한다
+        });
+    });
+
+    root.querySelector('#gw_enabled')?.addEventListener('change', function () {
+        const s = getSettings();
+        s.enabled = this.checked;
         saveSettings();
-        if (settings.enabled) {
+        if (s.enabled) {
             createGhostwriteUI();
         } else {
+            panelVisible = false;
             document.querySelector('#gw-left-btn')?.remove();
             document.querySelector('#gw-panel')?.remove();
         }
     });
 
-    document.querySelector('#gw_use_main_api')?.addEventListener('change', function () {
-        settings.useMainApi = this.checked;
-        saveSettings();
-        const apiSettings = document.querySelector('#gw_custom_model_settings');
-        if (apiSettings) {
-            apiSettings.style.display = this.checked ? 'none' : '';
-        }
-    });
-
-    document.querySelector('#gw_provider')?.addEventListener('change', function () {
-        const s = getSettings();
-        s.provider = this.value;
-        s.model = DEFAULT_MODELS[this.value] || '';
-        saveSettings();
-        updateModelDropdown();
-    });
-
-    document.querySelector('#gw_model_select')?.addEventListener('change', function () {
-        const s = getSettings();
-        if (this.value === '__custom__') {
-            const customInput = document.querySelector('#gw_model_custom');
-            if (customInput) {
-                customInput.style.display = '';
-                customInput.focus();
-                // Apply current custom input value immediately
-                if (s.customModelName) {
-                    s.model = s.customModelName;
-                    saveSettings();
-                }
-            }
-        } else {
-            s.model = this.value;
+    // ── Generation model ──
+    root.querySelectorAll('#gw_api_mode button').forEach(btn => {
+        btn.addEventListener('click', () => {
+            getSettings().useMainApi = btn.dataset.mode === 'main';
             saveSettings();
-            const customInput = document.querySelector('#gw_model_custom');
-            if (customInput) customInput.style.display = 'none';
-        }
+            updateApiModeUI();
+        });
     });
 
-    const customModelHandler = function () {
-        const s = getSettings();
-        s.customModelName = this.value;
-        s.model = this.value;
+    root.querySelector('#gw_connection_profile')?.addEventListener('change', function () {
+        getSettings().connectionProfile = this.value;
         saveSettings();
-    };
-    document.querySelector('#gw_model_custom')?.addEventListener('input', customModelHandler);
-    document.querySelector('#gw_model_custom')?.addEventListener('change', customModelHandler);
+        updateProfileInfo(getConnectionProfiles().find(p => p.id === this.value) || null);
+        updateSectionMeta();
+    });
 
-    document.querySelector('#gw_max_history')?.addEventListener('input', function () {
-        settings.maxHistory = parseInt(this.value) || 10;
+    root.querySelector('#gw_refresh_profiles_btn')?.addEventListener('click', () => {
+        populateConnectionProfiles();
+        toastr.info('연결 프로필 목록을 새로고침했습니다.');
+    });
+
+    // ── Template ──
+    bindTemplateEvents();
+
+    // ── Extension prompts ──
+    root.querySelector('#gw_refresh_ext_list_btn')?.addEventListener('click', () => populateExcludedExtensionsList());
+    root.querySelector('#gw_excluded_extensions')?.addEventListener('change', (e) => {
+        const cb = e.target;
+        if (!cb.matches('input[type="checkbox"][data-ext]')) return;
+        const s = getSettings();
+        const id = cb.dataset.ext;
+        s.excludedExtensions = (s.excludedExtensions || []).filter(x => x !== id);
+        if (cb.checked) s.excludedExtensions.push(id);
+        cb.closest('.gw-row')?.classList.toggle('gw-excluded', cb.checked);
+        saveSettings();
+        updateSectionMeta(['prompts']);
+    });
+
+    // ── World info ──
+    root.querySelector('#gw_scan_input')?.addEventListener('change', function () {
+        getSettings().scanInputForWI = this.checked;
+        saveSettings();
+    });
+    bindWIEvents();
+
+    // ── Prefill ──
+    root.querySelector('#gw_prefill_enabled')?.addEventListener('change', function () {
+        getSettings().prefillEnabled = this.checked;
+        saveSettings();
+        updateSectionMeta();
+    });
+    root.querySelector('#gw_prefill_prompt')?.addEventListener('input', function () {
+        getSettings().prefillPrompt = this.value;
+        saveSettings();
+        updateSectionMeta();
+    });
+    root.querySelector('#gw_prefill_depth')?.addEventListener('input', function () {
+        const value = parseInt(this.value, 10);
+        getSettings().prefillDepth = Number.isFinite(value) ? Math.min(Math.max(value, 0), 100) : 0;
+        saveSettings();
+        updateSectionMeta();
+    });
+
+    // ── Misc ──
+    root.querySelector('#gw_play_sound')?.addEventListener('change', function () {
+        getSettings().playNotificationSound = this.checked;
+        saveSettings();
+    });
+
+    root.querySelector('#gw_close_on_send')?.addEventListener('change', function () {
+        getSettings().closeOnSend = this.checked;
+        saveSettings();
+    });
+
+    root.querySelector('#gw_max_history')?.addEventListener('input', function () {
+        const s = getSettings();
+        s.maxHistory = parseInt(this.value, 10) || defaultSettings.maxHistory;
         const valEl = document.querySelector('#gw_max_history_val');
-        if (valEl) valEl.textContent = settings.maxHistory;
-        // Trim history if needed
-        if (settings.inputHistory && settings.inputHistory.length > settings.maxHistory) {
-            settings.inputHistory = settings.inputHistory.slice(0, settings.maxHistory);
+        if (valEl) valEl.textContent = s.maxHistory;
+        if (s.inputHistory && s.inputHistory.length > s.maxHistory) {
+            s.inputHistory = s.inputHistory.slice(0, s.maxHistory);
         }
         saveSettings();
     });
-
-    document.querySelector('#gw_load_wi')?.addEventListener('click', () => populateWIExclusionList());
-    document.querySelector('#gw_optimize_btn')?.addEventListener('click', runOptimization);
-    document.querySelector('#gw_diagnose_btn')?.addEventListener('click', runDiagnostics);
-    document.querySelector('#gw_refresh_ext_list_btn')?.addEventListener('click', () => {
-        populateExcludedExtensionsList();
-        toastr.info('확장 프롬프트 목록을 다시 불러왔습니다.');
-    });
-
-    // ── Template Preset System ──
-    function updateTplSelect(forceSelect) {
-        const s = getSettings();
-        const sel = document.querySelector('#gw_template_preset_select');
-        if (!sel) return;
-        const presets = s.templatePresets || {};
-        const cur = s.instructionTemplate;
-        let html = '<option value="">-- 템플릿 선택 --</option>';
-        for (const k of Object.keys(presets).sort()) {
-            const selected = forceSelect ? (k === forceSelect) : (presets[k] === cur);
-            html += '<option value="' + escapeHtml(k) + '"' + (selected ? ' selected' : '') + '>' + escapeHtml(k) + '</option>';
-        }
-        sel.innerHTML = html;
-    }
-    updateTplSelect(); // populate on init
-
-    document.querySelector('#gw_template_preset_select')?.addEventListener('change', function () {
-        const s = getSettings();
-        const name = this.value;
-        if (!name || !s.templatePresets?.[name]) return;
-        s.instructionTemplate = s.templatePresets[name];
-        const te = document.querySelector('#gw_instruction_template');
-        if (te) te.value = s.instructionTemplate;
-        saveSettings();
-    });
-
-    document.querySelector('#gw_tpl_new')?.addEventListener('click', async () => {
-        const name = await callGenericPopup('새 템플릿 이름을 입력하세요:', POPUP_TYPE.INPUT, '');
-        if (!name || !name.trim()) return;
-        const clean = name.trim();
-        const s = getSettings();
-        if (!s.templatePresets) s.templatePresets = {};
-        if (s.templatePresets[clean]) {
-            toastr.warning('이미 존재하는 이름입니다.');
-            return;
-        }
-        const te = document.querySelector('#gw_instruction_template');
-        const content = te ? te.value : DEFAULT_INSTRUCTION_TEMPLATE;
-        s.templatePresets[clean] = content;
-        s.instructionTemplate = content;
-        saveSettings();
-        updateTplSelect(clean);
-        toastr.success('템플릿 "' + clean + '"이(가) 생성되었습니다.');
-    });
-
-    document.querySelector('#gw_tpl_save')?.addEventListener('click', () => {
-        const s = getSettings();
-        const sel = document.querySelector('#gw_template_preset_select');
-        const te = document.querySelector('#gw_instruction_template');
-        if (!sel || !te) return;
-        const selectedName = sel.value;
-        const content = te.value;
-        s.instructionTemplate = content;
-        if (selectedName && s.templatePresets) {
-            s.templatePresets[selectedName] = content;
-            toastr.success('템플릿 "' + selectedName + '"이(가) 저장되었습니다.');
-        } else {
-            toastr.success('지시문 템플릿이 저장되었습니다.');
-        }
-        saveSettings();
-    });
-
-    document.querySelector('#gw_tpl_rename')?.addEventListener('click', async () => {
-        const s = getSettings();
-        const sel = document.querySelector('#gw_template_preset_select');
-        if (!sel) return;
-        const oldName = sel.value;
-        if (!oldName) {
-            toastr.warning('이름을 변경할 템플릿을 선택하세요.');
-            return;
-        }
-        const newName = await callGenericPopup('"' + oldName + '"의 새 이름을 입력하세요:', POPUP_TYPE.INPUT, oldName);
-        if (!newName || !newName.trim() || newName.trim() === oldName) return;
-        const cleanNew = newName.trim();
-        if (s.templatePresets[cleanNew]) {
-            toastr.warning('이미 존재하는 이름입니다.');
-            return;
-        }
-        s.templatePresets[cleanNew] = s.templatePresets[oldName];
-        delete s.templatePresets[oldName];
-        saveSettings();
-        updateTplSelect(cleanNew);
-        toastr.success('템플릿 이름이 변경되었습니다.');
-    });
-
-    document.querySelector('#gw_tpl_delete')?.addEventListener('click', async () => {
-        const s = getSettings();
-        const sel = document.querySelector('#gw_template_preset_select');
-        if (!sel) return;
-        const name = sel.value;
-        if (!name) {
-            toastr.warning('삭제할 템플릿을 선택하세요.');
-            return;
-        }
-        const confirmed = await callGenericPopup('"' + name + '" 템플릿을 삭제하시겠습니까?', POPUP_TYPE.CONFIRM);
-        if (!confirmed) return;
-        delete s.templatePresets[name];
-        s.instructionTemplate = DEFAULT_INSTRUCTION_TEMPLATE;
-        const te = document.querySelector('#gw_instruction_template');
-        if (te) te.value = DEFAULT_INSTRUCTION_TEMPLATE;
-        saveSettings();
-        updateTplSelect();
-        toastr.success('템플릿 "' + name + '"이(가) 삭제되었습니다.');
-    });
-}
-
-function updateModelDropdown() {
-    const settings = getSettings();
-    const selectEl = document.querySelector('#gw_model_select');
-    if (!selectEl) return;
-
-    const models = PROVIDER_MODELS[settings.provider] || [];
-    const currentModel = settings.model || '';
-    const isCustom = models.indexOf(currentModel) === -1 && currentModel !== '';
-
-    let html = '<option value="">모델 선택...</option>';
-    models.forEach(m => {
-        const selected = currentModel === m ? 'selected' : '';
-        html += `<option value="${m}" ${selected}>${m}</option>`;
-    });
-    html += `<option value="__custom__" ${isCustom ? 'selected' : ''}>직접 입력</option>`;
-    selectEl.innerHTML = html;
-
-    const customInput = document.querySelector('#gw_model_custom');
-    if (customInput) {
-        customInput.style.display = isCustom ? '' : 'none';
-        customInput.value = settings.customModelName || '';
-    }
 }
 
 // ══════════════════════════════════════════════════════
@@ -1421,14 +1977,10 @@ function updateModelDropdown() {
 // ══════════════════════════════════════════════════════
 
 (function init() {
-    const settings = getSettings();
-
-    // Create settings panel
+    migrateSettings();
     createSettingsUI();
 
-    // Create ghostwrite UI if enabled
-    if (settings.enabled) {
-        // Wait for DOM to be ready
+    if (getSettings().enabled) {
         const tryCreate = () => {
             if (document.querySelector('#send_form')) {
                 createGhostwriteUI();
@@ -1439,12 +1991,45 @@ function updateModelDropdown() {
         tryCreate();
     }
 
-    // Re-create UI on chat change
+    let chatChangeTimer = null;
     eventSource.on(event_types.CHAT_CHANGED, () => {
         if (getSettings().enabled) {
             setTimeout(() => createGhostwriteUI(), 300);
         }
+        // 채팅이 바뀌면 제외 목록도 새 채팅 기준으로 갱신
+        wiState.open.clear();
+        // 이전 채팅 기준 데이터는 버린다 (보이지 않으면 다음에 보일 때 불러옴)
+        wiState.loaded = false;
+        updateSectionMeta(['wi']);
+        clearTimeout(chatChangeTimer);
+        chatChangeTimer = setTimeout(() => {
+            requestSectionRefresh('prompts');
+            requestSectionRefresh('wi');
+        }, 800);
     });
+
+    // 메시지 전송 시 대필 칸 닫기 (옵션)
+    const sentEvent = event_types.MESSAGE_SENT || event_types.USER_MESSAGE_RENDERED;
+    if (sentEvent) {
+        eventSource.on(sentEvent, () => {
+            if (getSettings().closeOnSend && panelVisible) togglePanel();
+        });
+    }
+
+    // 월드인포 편집/전역 책 변경 시 (편집 중에는 자주 발생하므로 묶어서 처리)
+    let wiUpdateTimer = null;
+    const onWIChanged = () => {
+        if (!wiState.loaded) return;
+        clearTimeout(wiUpdateTimer);
+        wiUpdateTimer = setTimeout(refreshWIListIfVisible, 600);
+    };
+    if (event_types.WORLDINFO_UPDATED) eventSource.on(event_types.WORLDINFO_UPDATED, onWIChanged);
+    if (event_types.WORLDINFO_SETTINGS_UPDATED) eventSource.on(event_types.WORLDINFO_SETTINGS_UPDATED, onWIChanged);
+
+    // Connection Manager 프로필이 바뀌면 드롭다운 갱신
+    for (const type of ['CONNECTION_PROFILE_CREATED', 'CONNECTION_PROFILE_UPDATED', 'CONNECTION_PROFILE_DELETED']) {
+        if (event_types[type]) eventSource.on(event_types[type], () => populateConnectionProfiles());
+    }
 
     console.log('[ST-ghostwrite] Extension loaded');
 })();
