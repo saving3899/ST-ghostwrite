@@ -137,9 +137,171 @@ function isHiddenPromptKey(key) {
 }
 
 /** 저장된 제외 ID가 런타임 프롬프트 키에 해당하는지 (정확히 일치만 허용) */
+/**
+ * 프롬프트를 넣는 방식이 특이해서 따로 다루는 확장. 키는 extension_settings 이름.
+ * - label: 목록에 보일 이름
+ * - keys: 이 확장이 extensionPrompts 에 쓰는 키인지 (목록에서 하나로 묶고 함께 가린다)
+ * - switches: CHAT_COMPLETION_PROMPT_READY 에서 직접 끼워 넣는 확장이 확인하는 값. 대필하는 동안만 false 로 둔다.
+ *   확장 전체를 끄는 값은 피한다(꺼지고 켜질 때 알림을 띄우는 확장이 있다).
+ */
+const PROMPT_OWNERS = {
+    // 전개지시M: extensionEnabled 가 꺼져 있으면 주입·월드인포 검사용 프롬프트를 모두 건너뛴다. 꺼질 때 알림 없음.
+    'Direction-Manager-DB': {
+        label: '🪄전개지시M',
+        keys: k => k.startsWith('Direction-Manager-DB-') || k.startsWith('Direction-Manager-DB::'),
+        switches: [['extensionEnabled']],
+        // 칸마다 따로 끼워 넣고, 지시문 틀(directionPrompt)이 빈 칸은 건너뛴다.
+        // '::' 가 들어간 ID 는 실제 프롬프트 키가 아니라 칸을 가리키는 가상 ID.
+        subs: {
+            'Direction-Manager-DB::global': '📜 규칙',
+            'Direction-Manager-DB::au': '🌐 AU',
+            'Direction-Manager-DB::char': '🎭 캐릭터',
+            'Direction-Manager-DB::plotMain': '📖 큰 줄거리',
+            'Direction-Manager-DB::plotNext': '🎬 작은 줄거리',
+            'Direction-Manager-DB::chat': '🗨️ 채팅',
+            'Direction-Manager-DB-wi-scan': '월드인포 검사용',
+        },
+        subSwitches: Object.fromEntries(['global', 'au', 'char', 'plotMain', 'plotNext', 'chat']
+            .map(scope => [`Direction-Manager-DB::${scope}`, [{ path: ['directionPrompt', scope], off: '' }]])),
+        // 예전에는 이 키만 목록에 보여서 확장 전체를 빼려고 고른 것이므로 확장 항목으로 바꾼다
+        legacyWhole: ['Direction-Manager-DB-wi-scan'],
+        note: '칸을 고르면 그 칸의 전개 지시만 빠집니다. 월드인포 검사용은 키워드로 월드인포를 켜는 데만 쓰이는 사본입니다.',
+    },
+    // 레모나 도우미: 캐해(insight) 블록·사고 지침 줄, MVU 규칙·출력 형식, 반복 끊기 메모.
+    // enabled 를 끄면 "껐어요" 알림이 뜨므로 기능별 스위치만 끈다.
+    'lemona_companion': {
+        label: '🍋 레모나 도우미',
+        keys: k => k.startsWith('lemona_'),
+        switches: [['insight_enabled'], ['mvu_enabled'], ['repeat_enabled']],
+        subs: {
+            lemona_insight: '캐해',
+            lemona_mvu_rules: 'MVU 규칙',
+            lemona_mvu_format: 'MVU 출력 형식',
+            lemona_breaker: '반복 끊기',
+        },
+        note: '세부 항목은 그 프롬프트만 빠집니다. 레모나 프리셋에 직접 끼워 넣는 캐해 블록과 MVU 줄은 전체를 체크해야 빠집니다.',
+    },
+    // 코끼리를 생각하지마: 핵심 기억·현재 상태·관련 옛 기억 (long_memory_main/anchor/recall)
+    'long_memory': {
+        label: '🐘 코끼리를 생각하지마',
+        keys: k => k.startsWith('long_memory_'),
+        subs: {
+            long_memory_main: '핵심 기억',
+            long_memory_anchor: '현재 상태',
+            long_memory_recall: '관련 옛 기억',
+        },
+    },
+    // 캐릭터 에셋: 이미지 출력 지침 (setExtensionPrompt)
+    'character-assets': {
+        label: '캐릭터 에셋',
+        keys: k => k === 'character_assets_image_prompt',
+    },
+};
+
+/** 이 키를 쓰는 PROMPT_OWNERS 이름 (확장 이름 자체는 제외) */
+function promptOwnerOfKey(key) {
+    return Object.keys(PROMPT_OWNERS).find(name => key !== name && PROMPT_OWNERS[name].keys?.(key)) || null;
+}
+
+/** 설치되어 있는(설정이 있는) PROMPT_OWNERS 이름 */
+function installedPromptOwners() {
+    return Object.keys(PROMPT_OWNERS).filter(name => extension_settings?.[name] && typeof extension_settings[name] === 'object');
+}
+
+/** 제외 대상 확장의 이벤트 주입 스위치 { obj, prop } 목록 */
+/**
+ * 제외 항목(확장 이름 또는 세부 항목 ID)을 대필하는 동안 끄기 위해 바꿀 값 목록.
+ * @returns {{obj: object, prop: string, off: unknown}[]}
+ */
+function getInjectionSwitches(id) {
+    const switches = [];
+    const resolve = (conf, spec) => {
+        const { path, off = false } = Array.isArray(spec) ? { path: spec } : spec;
+        let obj = conf;
+        for (const part of path.slice(0, -1)) obj = obj?.[part];
+        const prop = path[path.length - 1];
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+        // 켜기/끄기 값은 boolean 일 때만 건드린다
+        if (off === false && typeof obj[prop] !== 'boolean') return;
+        switches.push({ obj, prop, off });
+    };
+
+    const owner = promptOwnerOfKey(id);
+    if (owner) {
+        const conf = extension_settings?.[owner];
+        if (conf && typeof conf === 'object') for (const spec of PROMPT_OWNERS[owner].subSwitches?.[id] || []) resolve(conf, spec);
+        return switches;
+    }
+
+    const conf = extension_settings?.[id];
+    if (!conf || typeof conf !== 'object') return switches;
+    if (conf.promptInjection && typeof conf.promptInjection === 'object' && conf.promptInjection.enabled !== undefined) {
+        switches.push({ obj: conf.promptInjection, prop: 'enabled', off: false });
+    }
+    for (const spec of PROMPT_OWNERS[id]?.switches || []) resolve(conf, spec);
+    return switches;
+}
+
+/**
+ * 값을 잠깐 바꾸고 복원 함수를 돌려준다.
+ * 바꾼 동안 다른 곳에서 설정을 저장해도(JSON.stringify) 원래 값이 저장되도록 toJSON 을 잠깐 달아 둔다.
+ * 그래서 대필 중에 브라우저가 닫혀도 바꾼 값(빈 지시문 틀 등)이 남지 않는다.
+ * @param {{obj: object, prop: string, off: unknown}[]} switches
+ * @returns {() => void}
+ */
+function applyInjectionSwitches(switches) {
+    /** @type {Map<object, Map<string, {had: boolean, value: unknown}>>} */
+    const saved = new Map();
+    for (const { obj, prop, off } of switches) {
+        let props = saved.get(obj);
+        if (!props) saved.set(obj, props = new Map());
+        if (!props.has(prop)) props.set(prop, { had: Object.prototype.hasOwnProperty.call(obj, prop), value: obj[prop] });
+        obj[prop] = off;
+    }
+
+    const guarded = [];
+    for (const [obj, props] of saved) {
+        if (Object.prototype.hasOwnProperty.call(obj, 'toJSON')) continue;
+        try {
+            Object.defineProperty(obj, 'toJSON', {
+                configurable: true,
+                enumerable: false,
+                writable: true,
+                value() {
+                    const copy = { ...this };
+                    for (const [prop, { had, value }] of props) {
+                        if (had) copy[prop] = value;
+                        else delete copy[prop];
+                    }
+                    return copy;
+                },
+            });
+            guarded.push(obj);
+        } catch (_) { /* 고정된 객체 등 */ }
+    }
+
+    return () => {
+        for (const obj of guarded) {
+            try { delete obj.toJSON; } catch (_) { /* ignore */ }
+        }
+        for (const [obj, props] of saved) {
+            for (const [prop, { had, value }] of props) {
+                try {
+                    if (had) obj[prop] = value;
+                    else delete obj[prop];
+                } catch (e) {
+                    console.warn('[ST-ghostwrite] Injection switch restore failed', e);
+                }
+            }
+        }
+    };
+}
+
 function promptIdMatchesKey(id, key) {
     if (id === key) return true;
     if (id === 'DEPTH_PROMPT') return /^DEPTH_PROMPT_\d+$/.test(key);
+    // 특이한 확장이 쓰는 프롬프트 키 (예: Direction-Manager-DB-wi-scan, lemona_insight)
+    if (PROMPT_OWNERS[id]?.keys?.(key)) return true;
     return false;
 }
 
@@ -148,6 +310,7 @@ function classifyPromptId(id) {
     if (builtin) return { kind: 'builtin', label: builtin.label };
     if (OPTIONAL_BUILTINS[id]) return { kind: 'builtin', label: OPTIONAL_BUILTINS[id] };
     if (id.startsWith(SCRIPT_INJECT_PREFIX)) return { kind: 'inject', label: id.slice(SCRIPT_INJECT_PREFIX.length) };
+    if (PROMPT_OWNERS[id]) return { kind: 'extension', label: PROMPT_OWNERS[id].label };
     return { kind: 'extension', label: extensionDisplayNames.get(normalizeId(id)) || id };
 }
 
@@ -203,18 +366,46 @@ function collectPromptCandidates() {
     for (const b of BUILTIN_PROMPTS) {
         add(b.id, runtimeKeys.some(k => promptIdMatchesKey(b.id, k) && prompts[k]?.value));
     }
+    const injectorIds = installedPromptOwners();
     for (const key of runtimeKeys) {
         if (BUILTIN_PROMPTS.some(b => promptIdMatchesKey(b.id, key))) continue;
+        // 보조 프롬프트는 확장 항목 하나로 묶는다
+        if (injectorIds.some(id => promptIdMatchesKey(id, key))) continue;
         add(key, true);
     }
-    // 이벤트로 직접 프롬프트를 끼워넣는 확장 (AutoPic 등: promptInjection 설정 보유)
+    // 이벤트로 직접 프롬프트를 끼워넣는 확장 (AutoPic 등: promptInjection 설정 보유, 전개지시M 등: PROMPT_OWNERS)
     for (const [name, conf] of Object.entries(extension_settings)) {
         if (name === MODULE_NAME) continue;
         if (conf && typeof conf === 'object' && conf.promptInjection && typeof conf.promptInjection === 'object') {
             add(name, true);
         }
     }
-    for (const id of s.excludedExtensions || []) add(String(id), false);
+    for (const name of injectorIds) add(name, true);
+    for (const raw of s.excludedExtensions || []) {
+        const id = String(raw);
+        const owner = promptOwnerOfKey(id);
+        // 세부 항목은 확장 항목 아래에 붙인다
+        add(owner || id, false);
+    }
+
+    // 세부 항목: 알려진 키 + 지금 있는 키 + 골라 둔 키
+    for (const item of items.values()) {
+        const conf = PROMPT_OWNERS[item.id];
+        if (!conf) continue;
+        const subs = new Map();
+        for (const [key, label] of Object.entries(conf.subs || {})) subs.set(key, { id: key, label, detected: false });
+        for (const key of runtimeKeys) {
+            if (promptOwnerOfKey(key) !== item.id) continue;
+            const sub = subs.get(key) || { id: key, label: key, detected: false };
+            sub.detected = true;
+            subs.set(key, sub);
+        }
+        for (const raw of s.excludedExtensions || []) {
+            const id = String(raw);
+            if (promptOwnerOfKey(id) === item.id && !subs.has(id)) subs.set(id, { id, label: id, detected: false });
+        }
+        if (subs.size >= 2) item.subs = Array.from(subs.values());
+    }
 
     return Array.from(items.values());
 }
@@ -226,7 +417,8 @@ function getExcludedPromptKeys(settings, ctx) {
     for (const key of Object.keys(ctx?.extensionPrompts || {})) {
         if (selected.some(id => promptIdMatchesKey(id, key))) keys.add(key);
     }
-    for (const id of selected) keys.add(id);
+    // '::' 가 들어간 가상 ID(칸 단위 제외)는 프롬프트 키가 아니다
+    for (const id of selected) if (!id.includes('::')) keys.add(id);
     return Array.from(keys);
 }
 
@@ -344,9 +536,33 @@ function setWIEntryExcluded(book, uid, excluded) {
     saveSettings();
 }
 
+/**
+ * 예전에 확장의 개별 프롬프트 키를 골라 둔 설정 정리 (한 번만 실행).
+ * - 세부 항목이 없는 확장(예: Direction-Manager-DB-wi-scan): 확장 항목으로 바꾼다.
+ * - 세부 항목이 있는 확장: 알려진 키를 전부 골라 뒀을 때만 확장 항목으로 합치고, 일부만 골랐으면 그대로 둔다.
+ */
+function mergeInjectorSubKeys(s) {
+    if ((s.promptOwnerMerge || 0) >= 1) return;
+    const list = (Array.isArray(s.excludedExtensions) ? s.excludedExtensions : []).map(String);
+    const result = [];
+    for (const id of list) {
+        const owner = promptOwnerOfKey(id);
+        const subs = owner ? Object.keys(PROMPT_OWNERS[owner].subs || {}) : [];
+        const conf = owner ? PROMPT_OWNERS[owner] : null;
+        const mergeAll = owner && (!subs.length || conf.legacyWhole?.includes(id)
+            || subs.filter(k => !k.includes('::')).every(k => list.includes(k)));
+        const next = mergeAll ? owner : id;
+        if (!result.includes(next)) result.push(next);
+    }
+    s.excludedExtensions = result;
+    s.promptOwnerMerge = 1;
+    saveSettings();
+}
+
 /** 구버전 설정 자동 정리 (한 번만 실행) */
 function migrateSettings() {
     const s = getSettings();
+    mergeInjectorSubKeys(s);
     const version = s.exclusionVersion || 0;
     if (version >= 4) return;
     if (version < 3) migrateExclusions(s);
@@ -640,7 +856,8 @@ async function doGhostwrite() {
     let wiFilterState = null;
     let prefillHandler = null;
     let restorePrompts = null;
-    const savedInjectionFlags = new Map(); // extensionName → original enabled value
+    /** 잠깐 끈 이벤트 주입 스위치 복원 */
+    let restoreSwitches = null;
 
     try {
         const ctx = getContext();
@@ -662,17 +879,12 @@ async function doGhostwrite() {
         restorePrompts = hideExtensionPrompts(getExcludedPromptKeys(settings, ctx));
 
         // ── Layer 2: Temporarily suppress event-based prompt injection ──
-        // Some extensions (st-image-auto-generation, AutoPic, etc.) inject
-        // prompts by directly modifying eventData.chat in the
-        // CHAT_COMPLETION_PROMPT_READY event, bypassing the extensionPrompts
-        // cache entirely. They all check promptInjection.enabled before
-        // injecting, so we temporarily set it to false for excluded extensions.
-        for (const name of (settings.excludedExtensions || [])) {
-            const extConf = extension_settings[name];
-            if (!extConf?.promptInjection || extConf.promptInjection.enabled === undefined) continue;
-            savedInjectionFlags.set(name, extConf.promptInjection.enabled);
-            extConf.promptInjection.enabled = false;
-        }
+        // Some extensions (AutoPic, Direction-Manager-DB, etc.) inject prompts by
+        // directly modifying eventData.chat in CHAT_COMPLETION_PROMPT_READY,
+        // bypassing the extensionPrompts cache entirely. They check their own
+        // on/off flag before injecting, so we temporarily turn it off.
+        restoreSwitches = applyInjectionSwitches(
+            (settings.excludedExtensions || []).flatMap(id => getInjectionSwitches(String(id))));
 
         // ── Connection profile swap ──
         if (!settings.useMainApi) {
@@ -702,15 +914,7 @@ async function doGhostwrite() {
         if (restorePrompts) restorePrompts();
 
         // ── Restore event-based injection flags ──
-        for (const [name, originalEnabled] of savedInjectionFlags) {
-            try {
-                if (extension_settings[name]?.promptInjection) {
-                    extension_settings[name].promptInjection.enabled = originalEnabled;
-                }
-            } catch (e) {
-                console.warn(`[ST-ghostwrite] Injection flag restore failed for ${name}`, e);
-            }
-        }
+        if (restoreSwitches) restoreSwitches();
 
         if (wiFilterState) wiFilterState.active = false;
         if (wiLoadFilterHandler) {
@@ -1452,17 +1656,35 @@ async function populateExcludedExtensionsList() {
         html += `<div class="gw-group-title">${escapeHtml(group.title)}</div>`;
         for (const item of items) {
             const checked = excluded.includes(item.id);
-            const showId = item.label !== item.id && item.kind !== 'builtin';
+            const showId = item.label !== item.id && item.kind !== 'builtin' && !PROMPT_OWNERS[item.id];
+            const subChecked = item.subs ? item.subs.filter(sub => excluded.includes(sub.id)).length : 0;
             html += `
                 <label class="gw-row${checked ? ' gw-excluded' : ''}${item.detected ? '' : ' gw-undetected'}" title="${escapeAttr(item.id)}">
-                    <input type="checkbox" data-ext="${escapeAttr(item.id)}" ${checked ? 'checked' : ''} />
+                    <input type="checkbox" data-ext="${escapeAttr(item.id)}" ${checked ? 'checked' : ''}${!checked && subChecked ? ' data-partial="1"' : ''} />
                     <span class="gw-row-label">${escapeHtml(item.label)}</span>
                     ${showId ? `<span class="gw-row-sub">${escapeHtml(item.id)}</span>` : ''}
+                    ${!checked && subChecked ? `<span class="gw-row-sub">${subChecked}/${item.subs.length}</span>` : ''}
                     ${item.detected ? '' : '<span class="gw-row-sub">감지 안 됨</span>'}
                 </label>`;
+            if (!item.subs) continue;
+            html += '<div class="gw-subrows">';
+            for (const sub of item.subs) {
+                const own = excluded.includes(sub.id);
+                // 전체를 체크하면 세부 항목은 모두 빠지므로 체크된 채로 잠근다
+                html += `
+                    <label class="gw-row gw-subrow${checked || own ? ' gw-excluded' : ''}${checked ? ' gw-locked' : ''}" title="${escapeAttr(sub.id)}">
+                        <input type="checkbox" data-ext="${escapeAttr(sub.id)}" ${checked || own ? 'checked' : ''} ${checked ? 'disabled' : ''} />
+                        <span class="gw-row-label">${escapeHtml(sub.label)}</span>
+                        ${sub.label !== sub.id ? `<span class="gw-row-sub">${escapeHtml(sub.id)}</span>` : ''}
+                    </label>`;
+            }
+            if (PROMPT_OWNERS[item.id]?.note) html += `<p class="gw-hint gw-subnote">${escapeHtml(PROMPT_OWNERS[item.id].note)}</p>`;
+            html += '</div>';
         }
     }
     container.innerHTML = html || '<div class="gw-empty">감지된 확장 프롬프트가 없습니다.</div>';
+    // 세부 항목 일부만 고른 확장은 반쯤 체크된 모양으로
+    for (const cb of container.querySelectorAll('input[data-partial]')) cb.indeterminate = true;
     updateSectionMeta();
 }
 
@@ -1921,7 +2143,9 @@ function bindSettingsEvents() {
         if (cb.checked) s.excludedExtensions.push(id);
         cb.closest('.gw-row')?.classList.toggle('gw-excluded', cb.checked);
         saveSettings();
-        updateSectionMeta(['prompts']);
+        // 확장 항목·세부 항목은 서로의 표시가 바뀌므로 목록을 다시 그린다
+        if (PROMPT_OWNERS[id] || promptOwnerOfKey(id)) populateExcludedExtensionsList();
+        else updateSectionMeta(['prompts']);
     });
 
     // ── World info ──
