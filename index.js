@@ -36,8 +36,12 @@ const defaultSettings = {
     templatePresets: { 'Default': DEFAULT_INSTRUCTION_TEMPLATE },
     // 지금 선택된 프리셋 이름 ('' = 사용자 지정)
     activeTemplatePreset: 'Default',
+    // 결과가 비어 오면(검열 등) 자동으로 다시 요청하는 횟수
+    retryCount: 0,
     // History
     inputHistory: [],
+    // 대필 결과 기록 [{ at, char, input, text }] (최근 것이 앞)
+    resultHistory: [],
     maxHistory: 30,
     // Extensions to exclude during ghostwrite (by extension folder name)
     excludedExtensions: [],
@@ -562,6 +566,12 @@ function mergeInjectorSubKeys(s) {
 /** 구버전 설정 자동 정리 (한 번만 실행) */
 function migrateSettings() {
     const s = getSettings();
+    // 잠깐 있었던 대필 언어 설정 정리
+    if ('outputLanguage' in s || 'outputLanguageCustom' in s) {
+        delete s.outputLanguage;
+        delete s.outputLanguageCustom;
+        saveSettings();
+    }
     mergeInjectorSubKeys(s);
     const version = s.exclusionVersion || 0;
     if (version >= 4) return;
@@ -718,6 +728,8 @@ async function swapConnectionProfile(targetProfileId) {
 /** 중지 버튼을 눌렀는지 (복원이 끝날 때까지 isGenerating 은 유지) */
 let cancelRequested = false;
 
+const MAX_RETRY = 3;
+
 function buildInstructionPrompt(userInput) {
     const template = getSettings().instructionTemplate || DEFAULT_INSTRUCTION_TEMPLATE;
     // [대필] 매크로가 없으면 지시문 끝에 붙인다
@@ -817,6 +829,57 @@ function createPrefillHandler(settings, stateRef) {
     };
 }
 
+/** 마지막 대필 때 모델에 실제로 보낸 프롬프트 (메모리에만 보관) */
+let lastGhostwritePrompt = null;
+
+function messageText(content) {
+    if (typeof content === 'string') return content;
+    if (Array.isArray(content)) return content.map(part => (typeof part?.text === 'string' ? part.text : `[${part?.type || 'data'}]`)).join('\n');
+    return content == null ? '' : JSON.stringify(content);
+}
+
+/** 다른 확장이 모두 끼워 넣은 뒤의 최종 프롬프트를 기록한다 (이 핸들러는 생성 직전에 등록되어 맨 마지막에 돈다) */
+function createPromptCaptureHandlers(stateRef) {
+    return {
+        chat(eventData) {
+            if (!stateRef.active || !eventData || eventData.dryRun) return;
+            const messages = eventData.chat || eventData.messages;
+            if (!Array.isArray(messages)) return;
+            lastGhostwritePrompt = { at: Date.now(), messages: messages.map(m => ({ role: String(m?.role || ''), content: messageText(m?.content) })) };
+        },
+        text(data) {
+            if (!stateRef.active || !data || data.dryRun || typeof data.prompt !== 'string') return;
+            lastGhostwritePrompt = { at: Date.now(), text: data.prompt };
+        },
+    };
+}
+
+async function showLastGhostwritePrompt() {
+    const last = lastGhostwritePrompt;
+    if (!last) {
+        toastr.info('아직 대필한 기록이 없습니다. 대필을 한 번 실행한 뒤 다시 눌러 주세요.');
+        return;
+    }
+    const root = document.createElement('div');
+    root.className = 'gw-prompt-view';
+    const time = new Date(last.at).toLocaleTimeString();
+    let body = '';
+    if (last.messages) {
+        body = last.messages.map((m, i) => `
+            <div class="gw-pv-msg">
+                <div class="gw-pv-role">${i + 1}. ${escapeHtml(m.role)}</div>
+                <pre class="gw-pv-text">${escapeHtml(m.content)}</pre>
+            </div>`).join('');
+    } else {
+        body = `<pre class="gw-pv-text">${escapeHtml(last.text)}</pre>`;
+    }
+    root.innerHTML = `
+        <div class="gw-pv-head">${escapeHtml(time)} 대필 · ${last.messages ? `메시지 ${last.messages.length}개` : '텍스트 프롬프트'}</div>
+        <p class="gw-pv-hint">모델에 실제로 보낸 내용입니다. 다른 확장이 넣은 내용까지 모두 들어간 최종본입니다.</p>
+        ${body}`;
+    await callGenericPopup(root, POPUP_TYPE.TEXT, '', { wide: true, large: true, allowVerticalScrolling: true, okButton: '닫기' });
+}
+
 async function doGhostwrite() {
     if (isGenerating) return;
 
@@ -858,6 +921,7 @@ async function doGhostwrite() {
     let restorePrompts = null;
     /** 잠깐 끈 이벤트 주입 스위치 복원 */
     let restoreSwitches = null;
+    let captureHandlers = null;
 
     try {
         const ctx = getContext();
@@ -886,6 +950,11 @@ async function doGhostwrite() {
         restoreSwitches = applyInjectionSwitches(
             (settings.excludedExtensions || []).flatMap(id => getInjectionSwitches(String(id))));
 
+        // ── 최종 프롬프트 기록 (맨 마지막에 등록 → 다른 확장이 넣은 뒤의 내용) ──
+        captureHandlers = createPromptCaptureHandlers(wiFilterState);
+        eventSource.on(event_types.CHAT_COMPLETION_PROMPT_READY, captureHandlers.chat);
+        if (event_types.GENERATE_AFTER_COMBINE_PROMPTS) eventSource.on(event_types.GENERATE_AFTER_COMBINE_PROMPTS, captureHandlers.text);
+
         // ── Connection profile swap ──
         if (!settings.useMainApi) {
             restoreConnection = await swapConnectionProfile(settings.connectionProfile);
@@ -896,7 +965,23 @@ async function doGhostwrite() {
             return;
         }
 
-        const result = await runImpersonate(userInput);
+        // 결과가 비어 오면(검열로 막힘 등) 설정한 횟수만큼 다시 요청한다
+        const tries = 1 + Math.min(Math.max(parseInt(settings.retryCount, 10) || 0, 0), MAX_RETRY);
+        let result = '';
+        for (let attempt = 1; attempt <= tries; attempt++) {
+            if (attempt > 1) toastr.info(`결과가 비어 있어 다시 요청합니다 (${attempt - 1}/${tries - 1})`);
+            try {
+                result = await runImpersonate(userInput);
+            } catch (err) {
+                if (cancelRequested || attempt === tries) throw err;
+                console.warn('[ST-ghostwrite] Attempt failed, retrying', err);
+                continue;
+            }
+            if (cancelRequested || String(result).trim()) break;
+        }
+
+        // 결과는 따로 남겨 둔다 (입력창에서 실수로 지워도 다시 꺼낼 수 있게). 중지했어도 받은 만큼은 남긴다.
+        if (String(result || '').trim()) addResultHistory(userInput, result);
 
         if (cancelRequested) {
             toastr.info('대필을 중지했습니다.');
@@ -915,6 +1000,10 @@ async function doGhostwrite() {
 
         // ── Restore event-based injection flags ──
         if (restoreSwitches) restoreSwitches();
+        if (captureHandlers) {
+            eventSource.removeListener(event_types.CHAT_COMPLETION_PROMPT_READY, captureHandlers.chat);
+            if (event_types.GENERATE_AFTER_COMBINE_PROMPTS) eventSource.removeListener(event_types.GENERATE_AFTER_COMBINE_PROMPTS, captureHandlers.text);
+        }
 
         if (wiFilterState) wiFilterState.active = false;
         if (wiLoadFilterHandler) {
@@ -970,6 +1059,17 @@ function addToHistory(text) {
         settings.inputHistory = settings.inputHistory.slice(0, max);
     }
 
+    saveSettings();
+}
+
+function addResultHistory(input, text) {
+    const settings = getSettings();
+    if (!Array.isArray(settings.resultHistory)) settings.resultHistory = [];
+    let char = '';
+    try { char = String(getContext().name2 || ''); } catch (_) { /* ignore */ }
+    settings.resultHistory.unshift({ at: Date.now(), char, input: String(input || ''), text: String(text) });
+    const max = settings.maxHistory || defaultSettings.maxHistory;
+    if (settings.resultHistory.length > max) settings.resultHistory = settings.resultHistory.slice(0, max);
     saveSettings();
 }
 
@@ -1131,9 +1231,89 @@ function updateGenerateButton() {
 }
 
 // ── History Modal ─────────────────────────────────────
+/** 히스토리 창에서 마지막으로 본 탭 */
+let historyTab = 'input';
+
+function formatHistoryTime(at) {
+    const d = new Date(at);
+    if (Number.isNaN(d.getTime())) return '';
+    const pad = n => String(n).padStart(2, '0');
+    return `${d.getMonth() + 1}/${d.getDate()} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function historyListHtml(tab) {
+    const settings = getSettings();
+    if (tab === 'result') {
+        const results = Array.isArray(settings.resultHistory) ? settings.resultHistory : [];
+        if (!results.length) return '<div class="gw-history-empty">저장된 대필 결과가 없습니다.<br>대필이 끝나면 결과가 여기에 자동으로 남습니다.</div>';
+        return results.map((item, idx) => {
+            const meta = [formatHistoryTime(item.at), item.char].filter(Boolean).join(' · ');
+            return `
+                <div class="gw-history-item gw-result-item" data-index="${idx}">
+                    <div class="gw-result-body">
+                        <div class="gw-result-meta">${escapeHtml(meta)}${item.input ? ` · <span class="gw-result-input">${escapeHtml(item.input)}</span>` : ''}</div>
+                        <div class="gw-history-text gw-result-text" title="눌러서 펼치기/접기">${escapeHtml(item.text)}</div>
+                    </div>
+                    <div class="gw-history-item-actions">
+                        <button class="gw-history-load" data-act="use" data-index="${idx}" title="채팅 입력창에 넣기">
+                            <i class="fa-solid fa-arrow-turn-down"></i>
+                        </button>
+                        <button class="gw-history-load" data-act="copy" data-index="${idx}" title="복사">
+                            <i class="fa-solid fa-copy"></i>
+                        </button>
+                        <button class="gw-history-delete" data-act="delete" data-index="${idx}" title="삭제">
+                            <i class="fa-solid fa-trash"></i>
+                        </button>
+                    </div>
+                </div>`;
+        }).join('');
+    }
+
+    const history = settings.inputHistory || [];
+    if (!history.length) return '<div class="gw-history-empty">히스토리가 비어 있습니다.</div>';
+    return history.map((item, idx) => `
+        <div class="gw-history-item" data-index="${idx}">
+            <div class="gw-history-text">${escapeHtml(item)}</div>
+            <div class="gw-history-item-actions">
+                <button class="gw-history-load" data-act="load" data-index="${idx}" title="불러오기">
+                    <i class="fa-solid fa-arrow-rotate-left"></i>
+                </button>
+                <button class="gw-history-delete" data-act="delete" data-index="${idx}" title="삭제">
+                    <i class="fa-solid fa-trash"></i>
+                </button>
+            </div>
+        </div>`).join('');
+}
+
+async function useResult(index) {
+    const item = getSettings().resultHistory?.[index];
+    const textarea = document.querySelector('#send_textarea');
+    if (!item || !textarea) return;
+    const current = textarea.value;
+    if (current.trim() && current !== item.text) {
+        const ok = await callGenericPopup('채팅 입력창에 쓰던 내용이 있습니다. 이 대필 결과로 바꿀까요?', POPUP_TYPE.CONFIRM);
+        if (!ok) return;
+    }
+    textarea.value = item.text;
+    textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    closeHistoryModal();
+    textarea.focus();
+    toastr.success('대필 결과를 입력창에 넣었습니다.');
+}
+
+async function copyResult(index) {
+    const item = getSettings().resultHistory?.[index];
+    if (!item) return;
+    try {
+        await navigator.clipboard.writeText(item.text);
+        toastr.success('복사했습니다.');
+    } catch (_) {
+        toastr.warning('복사하지 못했습니다. 펼쳐서 직접 선택해 주세요.');
+    }
+}
+
 function openHistoryModal() {
     const settings = getSettings();
-    const history = settings.inputHistory || [];
 
     // Remove existing modal
     closeHistoryModal();
@@ -1141,68 +1321,76 @@ function openHistoryModal() {
     const modal = document.createElement('div');
     modal.id = 'gw-history-modal';
     modal.className = 'gw-history-modal';
-    modal.innerHTML = `
-        <div class="gw-history-content">
-            <div class="gw-history-header">
-                <h3><i class="fa-solid fa-clock-rotate-left"></i> 대필 히스토리</h3>
-                <button class="gw-history-close" title="닫기"><i class="fa-solid fa-xmark"></i></button>
-            </div>
-            <div class="gw-history-list">
-                ${history.length === 0
-            ? '<div class="gw-history-empty">히스토리가 비어 있습니다.</div>'
-            : history.map((item, idx) => `
-                        <div class="gw-history-item" data-index="${idx}">
-                            <div class="gw-history-text">${escapeHtml(item)}</div>
-                            <div class="gw-history-item-actions">
-                                <button class="gw-history-load" data-index="${idx}" title="불러오기">
-                                    <i class="fa-solid fa-arrow-rotate-left"></i>
-                                </button>
-                                <button class="gw-history-delete" data-index="${idx}" title="삭제">
-                                    <i class="fa-solid fa-trash"></i>
-                                </button>
-                            </div>
-                        </div>
-                    `).join('')
-        }
-            </div>
-            ${history.length > 0 ? `
-            <div class="gw-history-footer">
-                <button id="gw-history-clear-all" class="gw-history-clear-btn">
-                    <i class="fa-solid fa-trash-can"></i> 전체 삭제
-                </button>
-            </div>
-            ` : ''}
-        </div>
-    `;
 
+    const render = () => {
+        const tab = historyTab;
+        const count = tab === 'result' ? (settings.resultHistory || []).length : (settings.inputHistory || []).length;
+        modal.innerHTML = `
+            <div class="gw-history-content">
+                <div class="gw-history-header">
+                    <h3><i class="fa-solid fa-clock-rotate-left"></i> 대필 히스토리</h3>
+                    <button class="gw-history-close" title="닫기"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div class="gw-history-tabs">
+                    <button type="button" data-tab="input" class="${tab === 'input' ? 'gw-active' : ''}">입력 <span>${(settings.inputHistory || []).length}</span></button>
+                    <button type="button" data-tab="result" class="${tab === 'result' ? 'gw-active' : ''}">결과 <span>${(settings.resultHistory || []).length}</span></button>
+                </div>
+                <div class="gw-history-list">${historyListHtml(tab)}</div>
+                ${count > 0 ? `
+                <div class="gw-history-footer">
+                    <button id="gw-history-clear-all" class="gw-history-clear-btn">
+                        <i class="fa-solid fa-trash-can"></i> ${tab === 'result' ? '결과' : '입력'} 전체 삭제
+                    </button>
+                </div>` : ''}
+            </div>`;
+    };
+    render();
     document.body.appendChild(modal);
 
-    // Close on clicking outside content
-    modal.addEventListener('click', (e) => {
-        if (e.target === modal) closeHistoryModal();
-    });
-    modal.querySelector('.gw-history-close')?.addEventListener('click', closeHistoryModal);
-
-    modal.querySelectorAll('.gw-history-load').forEach(btn => {
-        btn.addEventListener('click', (e) => {
+    modal.addEventListener('click', async (e) => {
+        // Close on clicking outside content
+        if (e.target === modal || e.target.closest('.gw-history-close')) {
+            closeHistoryModal();
+            return;
+        }
+        const tabBtn = e.target.closest('.gw-history-tabs button[data-tab]');
+        if (tabBtn) {
+            historyTab = tabBtn.dataset.tab;
+            render();
+            return;
+        }
+        if (e.target.closest('#gw-history-clear-all')) {
+            const isResult = historyTab === 'result';
+            const ok = await callGenericPopup(`${isResult ? '저장된 대필 결과' : '입력 히스토리'}를 모두 지울까요?`, POPUP_TYPE.CONFIRM);
+            if (!ok) return;
+            if (isResult) settings.resultHistory = [];
+            else settings.inputHistory = [];
+            saveSettings();
+            render();
+            return;
+        }
+        const btn = e.target.closest('button[data-act]');
+        if (btn) {
             e.stopPropagation();
-            loadFromHistory(parseInt(btn.dataset.index));
-        });
-    });
-
-    modal.querySelectorAll('.gw-history-delete').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            e.stopPropagation();
-            removeFromHistory(parseInt(btn.dataset.index));
-            openHistoryModal();
-        });
-    });
-
-    modal.querySelector('#gw-history-clear-all')?.addEventListener('click', () => {
-        const settings = getSettings();
-        settings.inputHistory = [];
-        saveSettings();
-        openHistoryModal();
+            const index = parseInt(btn.dataset.index, 10);
+            const act = btn.dataset.act;
+            if (act === 'load') loadFromHistory(index);
+            else if (act === 'use') await useResult(index);
+            else if (act === 'copy') await copyResult(index);
+            else if (act === 'delete') {
+                if (historyTab === 'result') {
+                    settings.resultHistory.splice(index, 1);
+                    saveSettings();
+                } else {
+                    removeFromHistory(index);
+                }
+                render();
+            }
+            return;
+        }
+        // 결과 본문을 누르면 펼치기/접기
+        const text = e.target.closest('.gw-result-text');
+        if (text) text.classList.toggle('gw-expanded');
     });
 }
 
@@ -1251,6 +1439,14 @@ function createSettingsUI() {
                 </button>
             </div>
             <div id="gw_selected_profile_info" class="gw-hint"></div>
+        </div>
+        <div class="gw-field">
+            <div class="gw-field-row">
+                <span>빈 응답이면 다시 요청</span>
+                <b id="gw_retry_val">${retryLabel(s.retryCount)}</b>
+            </div>
+            <input type="range" id="gw_retry" min="0" max="${MAX_RETRY}" value="${Math.min(Math.max(parseInt(s.retryCount, 10) || 0, 0), MAX_RETRY)}" />
+            <div class="gw-hint">검열에 막히는 등으로 결과가 비어 오면 자동으로 다시 요청합니다.</div>
         </div>`;
 
     const templateBody = `
@@ -1331,10 +1527,14 @@ function createSettingsUI() {
         </label>
         <div class="gw-field">
             <div class="gw-field-row">
-                <span>히스토리 저장 개수</span>
+                <span>히스토리 저장 개수 (입력·결과 각각)</span>
                 <b id="gw_max_history_val">${s.maxHistory}</b>
             </div>
             <input type="range" id="gw_max_history" min="1" max="${MAX_HISTORY_LIMIT}" value="${s.maxHistory}" />
+        </div>
+        <div class="gw-inline">
+            <span class="gw-hint">제외가 제대로 됐는지, 어떤 지시가 들어갔는지 확인할 때</span>
+            <button type="button" id="gw_show_last_prompt" class="menu_button gw-link-btn">마지막 대필 프롬프트 보기</button>
         </div>`;
 
     const html = `
@@ -1393,11 +1593,13 @@ function updateSectionMeta(only) {
     const s = getSettings();
     const want = id => !only || only.includes(id);
 
+    const retry = parseInt(s.retryCount, 10) || 0;
+    const retryMeta = retry > 0 ? ` · 재요청 ${retry}회` : '';
     if (!want('model')) { /* skip */ } else if (s.useMainApi) {
-        setSectionMeta('model', '메인 API');
+        setSectionMeta('model', '메인 API' + retryMeta);
     } else {
         const profile = getConnectionProfiles().find(p => p.id === s.connectionProfile);
-        setSectionMeta('model', profile ? profile.name : '프로필 미선택', !profile);
+        setSectionMeta('model', (profile ? profile.name : '프로필 미선택') + retryMeta, !profile);
     }
 
     const active = s.activeTemplatePreset;
@@ -1533,7 +1735,25 @@ async function promptNewPresetName(message, initial = '') {
     return clean;
 }
 
+function retryLabel(n) {
+    const v = parseInt(n, 10) || 0;
+    return v > 0 ? `${v}회` : '안 함';
+}
+
+function bindRetryEvents() {
+    const retry = document.querySelector('#gw_retry');
+    retry?.addEventListener('input', () => {
+        const s = getSettings();
+        s.retryCount = Math.min(Math.max(parseInt(retry.value, 10) || 0, 0), MAX_RETRY);
+        const val = document.querySelector('#gw_retry_val');
+        if (val) val.textContent = retryLabel(s.retryCount);
+        saveSettings();
+        updateSectionMeta(['model']);
+    });
+}
+
 function bindTemplateEvents() {
+    bindRetryEvents();
     const sel = document.querySelector('#gw_template_preset_select');
     const te = document.querySelector('#gw_instruction_template');
 
@@ -2178,6 +2398,8 @@ function bindSettingsEvents() {
         getSettings().playNotificationSound = this.checked;
         saveSettings();
     });
+
+    root.querySelector('#gw_show_last_prompt')?.addEventListener('click', () => showLastGhostwritePrompt());
 
     root.querySelector('#gw_close_on_send')?.addEventListener('change', function () {
         getSettings().closeOnSend = this.checked;
